@@ -181,7 +181,8 @@ export class HUD {
     this.messageText.textContent = text;
     this.messageDisplay.classList.remove('hidden');
     
-    setTimeout(() => {
+    clearTimeout(this.messageTimer); // don't let an older message cut this one short
+    this.messageTimer = setTimeout(() => {
       this.messageDisplay.classList.add('hidden');
     }, duration);
   }

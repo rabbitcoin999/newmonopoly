@@ -1,6 +1,7 @@
 // Main Game Controller - Orchestrates game flow
 
 import { GameState } from './GameState.js';
+import { BOARD_SPACES } from './Board.js';
 import { TradeManager } from './Trade.js';
 import { SaveManager } from './SaveManager.js';
 import { SceneManager } from '../3d/SceneManager.js';
@@ -89,6 +90,9 @@ export class GameController {
     eventBus.on('ui:tradeCancel', () => this.cancelTrade());
     eventBus.on('ui:tradeAccept', () => this.acceptTrade());
     eventBus.on('ui:tradeReject', () => this.rejectTrade());
+    
+    // Lets handleRollDice know whether a token animation is on its way
+    eventBus.on('player:moved', () => { this.tokenMoving = true; });
     
     // Listen for animation completion
     eventBus.on('token:moveComplete', () => this.onMoveAnimationComplete());
@@ -372,6 +376,9 @@ export class GameController {
     // Wait a moment for visual feedback
     await delay(1000);
     
+    // Never roll on a human's behalf if the turn changed while waiting
+    if (this.gameState.getCurrentPlayer() !== player) return;
+    
     // AI rolls dice
     this.handleRollDice();
   }
@@ -390,8 +397,23 @@ export class GameController {
     const player = this.gameState.getCurrentPlayer();
     
     // Roll dice in game state
+    const wasInJail = player.inJail;
+    this.tokenMoving = false;
     const roll = this.gameState.rollDice();
     if (!roll) return;
+    
+    // No token movement (stayed in jail, or three doubles): there is no
+    // move-complete event to wait for, so don't lock the game
+    if (!this.tokenMoving) {
+      this.hud.startDiceRollAnimation();
+      this.diceRenderer.roll(roll.die1, roll.die2, () => {
+        this.hud.stopDiceRollAnimation();
+        this.hud.updateDiceDisplay(roll.die1, roll.die2);
+      });
+      // Staying in jail is already handled by onStayInJail()
+      if (!wasInJail) this.checkTurnComplete();
+      return;
+    }
     
     this.isAnimating = true;
     
@@ -443,7 +465,7 @@ export class GameController {
         if (player.isAI()) {
           // AI ends its own turn; do NOT enable the End Turn panel (a human
           // clicking it during the AI's turn would skip the next player)
-          setTimeout(() => this.handleEndTurn(), 1000);
+          this.scheduleAIEndTurn();
         } else {
           this.hud.enableEndTurn();
         }
@@ -535,6 +557,11 @@ export class GameController {
   }
 
   checkTurnComplete() {
+    // A card can be closed while the token is still moving. Wait:
+    // onMoveAnimationComplete() continues the turn, otherwise the next roll
+    // is rejected as "still animating" and the game freezes.
+    if (this.isAnimating) return;
+    
     const player = this.gameState.getCurrentPlayer();
     
     if (this.gameState.turnPhase === TURN_PHASES.POST_ROLL) {
@@ -553,13 +580,25 @@ export class GameController {
         }
         
         if (player.isAI()) {
-          setTimeout(() => this.handleEndTurn(), 1000);
+          this.scheduleAIEndTurn();
         }
       }
     }
   }
 
+  scheduleAIEndTurn() {
+    const { currentPlayerIndex, turnNumber } = this.gameState;
+    clearTimeout(this.aiEndTurnTimer);
+    this.aiEndTurnTimer = setTimeout(() => {
+      if (this.gameState.currentPlayerIndex === currentPlayerIndex &&
+          this.gameState.turnNumber === turnNumber) {
+        this.handleEndTurn();
+      }
+    }, 1000);
+  }
+
   handleEndTurn() {
+    if (this.isAnimating) return;
     // Guard: only end the turn from POST_ROLL. Prevents duplicate triggers
     // (e.g., AI timeout + UI click) from skipping the next player's turn.
     if (this.gameState.turnPhase !== TURN_PHASES.POST_ROLL) return;
@@ -573,7 +612,7 @@ export class GameController {
     
     if (player.isAI()) {
       // AI ends its own turn after staying in jail
-      setTimeout(() => this.handleEndTurn(), 1000);
+      this.scheduleAIEndTurn();
     } else {
       // Show End Turn for human player
       this.hud.enableEndTurn();
@@ -596,7 +635,7 @@ export class GameController {
           player.removeMoney(50);
           player.releaseFromJail();
           this.hud.showMessage(`${player.name} paid $50 bail`);
-          this.hud.updatePlayerMoney(player.money);
+          this.hud.updateCurrentPlayerDisplay();
           this.hud.renderAllPlayers();
           this.gameState.turnPhase = TURN_PHASES.PRE_ROLL;
           
@@ -629,41 +668,29 @@ export class GameController {
     }
   }
 
-  // Property management
+  // Property management (GameState returns true/false)
   handleBuildHouse(position) {
-    const result = this.gameState.buyHouse(position);
-    if (result.success) {
-      this.hud.showMessage(`Built a house on ${result.propertyName}!`);
-    } else {
-      this.hud.showMessage(result.reason);
-    }
+    const { name } = BOARD_SPACES[position];
+    const ok = this.gameState.buyHouse(position);
+    this.hud.showMessage(ok ? `Built on ${name}!` : `Can't build on ${name} right now`);
   }
 
   handleSellHouse(position) {
-    const result = this.gameState.sellHouse(position);
-    if (result.success) {
-      this.hud.showMessage(`Sold a house from ${result.propertyName}`);
-    } else {
-      this.hud.showMessage(result.reason);
-    }
+    const { name } = BOARD_SPACES[position];
+    const ok = this.gameState.sellHouse(position);
+    this.hud.showMessage(ok ? `Sold a building from ${name}` : `Can't sell from ${name} (sell evenly)`);
   }
 
   handleMortgage(position) {
-    const result = this.gameState.mortgageProperty(position);
-    if (result.success) {
-      this.hud.showMessage(`Mortgaged ${result.propertyName} for $${result.amount}`);
-    } else {
-      this.hud.showMessage(result.reason);
-    }
+    const { name, mortgage } = BOARD_SPACES[position];
+    const ok = this.gameState.mortgageProperty(position);
+    this.hud.showMessage(ok ? `Mortgaged ${name} for $${mortgage}` : `Can't mortgage ${name}`);
   }
 
   handleUnmortgage(position) {
-    const result = this.gameState.unmortgageProperty(position);
-    if (result.success) {
-      this.hud.showMessage(`Unmortgaged ${result.propertyName} for $${result.cost}`);
-    } else {
-      this.hud.showMessage(result.reason);
-    }
+    const { name, mortgage } = BOARD_SPACES[position];
+    const ok = this.gameState.unmortgageProperty(position);
+    this.hud.showMessage(ok ? `Unmortgaged ${name} for $${Math.floor(mortgage * 1.1)}` : `Can't unmortgage ${name}`);
   }
 
   // Trading
@@ -742,7 +769,7 @@ export class GameController {
       <h1>🎉 GAME OVER! 🎉</h1>
       <div class="winner-token">${winner.getTokenEmoji()}</div>
       <div class="winner-name">${winner.name} WINS!</div>
-      <div class="final-worth">Final Net Worth: $${this.gameState.calculateNetWorth(winner.id)}</div>
+      <div class="final-worth">Final Net Worth: $${this.gameState.calculateNetWorth(winner)}</div>
       <button class="action-btn primary" onclick="location.reload()">Play Again</button>
     `;
     document.body.appendChild(winScreen);

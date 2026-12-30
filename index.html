@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>3D Monopoly</title>
   <link rel="stylesheet" href="/styles/main.css">
 </head>
@@ -52,8 +52,11 @@
             <span class="die">⚀</span>
             <span class="die">⚀</span>
           </div>
-          <button id="save-game-btn" class="save-game-btn" title="Save Game">💾</button>
-          <button id="sound-btn" class="save-game-btn" title="Sound Settings">🔊</button>
+          <div class="hud-tools">
+            <button id="properties-btn" class="save-game-btn" title="My Properties (P)">🏠</button>
+            <button id="save-game-btn" class="save-game-btn" title="Save Game">💾</button>
+            <button id="sound-btn" class="save-game-btn" title="Sound Settings">🔊</button>
+          </div>
           <div id="sound-popover" class="sound-popover hidden">
             <label class="sound-option">
               <input type="checkbox" id="sound-enabled" checked>

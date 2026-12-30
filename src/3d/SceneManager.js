@@ -53,6 +53,8 @@ export class SceneManager {
     // Setup lighting
     this.setupLighting();
 
+    this.fitCamera(aspect);
+
     // Handle resize
     window.addEventListener('resize', () => this.onResize());
 
@@ -116,10 +118,16 @@ export class SceneManager {
     const width = window.innerWidth;
     const height = window.innerHeight;
     
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
+    this.fitCamera(width / height);
     
     this.renderer.setSize(width, height);
+  }
+
+  // Zoom out on narrow screens so the whole board stays visible
+  fitCamera(aspect) {
+    this.camera.aspect = aspect;
+    this.camera.zoom = Math.min(1, aspect * 1.75);
+    this.camera.updateProjectionMatrix();
   }
 
   // Add object to scene

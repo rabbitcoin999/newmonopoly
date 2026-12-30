@@ -18,13 +18,15 @@ export class PropertyPanel {
   createPanel() {
     this.panel = document.createElement('div');
     this.panel.id = 'property-panel';
-    this.panel.className = 'property-management hidden';
+    this.panel.className = 'modal hidden';
     this.panel.innerHTML = `
-      <h3>🏠 My Properties</h3>
-      <div id="property-list"></div>
-      <div class="panel-buttons">
-        <button id="trade-btn" class="action-btn">🤝 Trade</button>
-        <button id="close-panel-btn" class="action-btn small">Close</button>
+      <div class="modal-content property-management">
+        <h3>🏠 My Properties</h3>
+        <div id="property-list"></div>
+        <div class="panel-buttons">
+          <button id="trade-btn" class="action-btn">🤝 Trade</button>
+          <button id="close-panel-btn" class="action-btn">Close</button>
+        </div>
       </div>
     `;
     
@@ -33,6 +35,7 @@ export class PropertyPanel {
     this.propertyList = document.getElementById('property-list');
     this.tradeBtn = document.getElementById('trade-btn');
     this.closeBtn = document.getElementById('close-panel-btn');
+    this.openBtn = document.getElementById('properties-btn');
   }
 
   setupEventListeners() {
@@ -41,18 +44,27 @@ export class PropertyPanel {
     eventBus.on('property:sold', () => this.update());
     eventBus.on('property:mortgaged', () => this.update());
     eventBus.on('property:unmortgaged', () => this.update());
-    eventBus.on('property:houseBuilt', () => this.update());
-    eventBus.on('property:houseSold', () => this.update());
-    eventBus.on('turn:start', (data) => this.onTurnStart(data));
+    eventBus.on('house:built', () => this.update());
+    eventBus.on('house:sold', () => this.update());
+    eventBus.on('player:moneyChanged', () => this.update());
+    eventBus.on('trade:executed', () => this.update());
+    eventBus.on('turn:started', (data) => this.onTurnStart(data));
     eventBus.on('game:started', (data) => {
       this.gameState = data.gameState;
     });
 
     this.tradeBtn.addEventListener('click', () => this.openTradeSelect());
     this.closeBtn.addEventListener('click', () => this.hide());
+    this.openBtn?.addEventListener('click', () => this.toggle());
+    // Click on the dimmed backdrop closes the panel
+    this.panel.addEventListener('click', (e) => {
+      if (e.target === this.panel) this.hide();
+    });
 
     // Toggle with keyboard
     document.addEventListener('keydown', (e) => {
+      // Don't react while the player is typing a name or save title
+      if (e.target.matches?.('input, select, textarea')) return;
       if (e.key === 'p' || e.key === 'P') {
         this.toggle();
       }
@@ -61,6 +73,10 @@ export class PropertyPanel {
 
   onTurnStart(data) {
     this.currentPlayer = data.player;
+    // AI turns: the player must not be able to manage the AI's properties
+    const isAI = data.player.isAI();
+    if (this.openBtn) this.openBtn.disabled = isAI;
+    if (isAI) this.hide();
     this.update();
   }
 
@@ -141,7 +157,7 @@ export class PropertyPanel {
     let actions = '';
     if (!prop.mortgaged) {
       if (hasMonopoly && space.houseCost && prop.houses < 5) {
-        const canBuild = this.gameState.propertyManager.canAddHouse(prop.position);
+        const canBuild = this.gameState.propertyManager.canBuildHouseEvenly(prop.position, this.currentPlayer.id);
         if (canBuild && this.currentPlayer.money >= space.houseCost) {
           actions += `<button class="build-btn" data-position="${prop.position}" title="Build house ($${space.houseCost})">+🏠</button>`;
         }
@@ -215,6 +231,7 @@ export class PropertyPanel {
   }
 
   show() {
+    if (!this.currentPlayer || this.currentPlayer.isAI()) return;
     this.panel.classList.remove('hidden');
     this.isVisible = true;
     this.update();
