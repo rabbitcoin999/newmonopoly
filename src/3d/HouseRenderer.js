@@ -214,9 +214,8 @@ export class HouseRenderer {
   }
 
   onPropertyMortgaged(data) {
-    const space = data.space;
-    const position = BOARD_SPACES.findIndex(s => s.name === space.name);
-    if (position !== -1) {
+    const position = data.position;
+    if (position !== undefined && position !== -1) {
       this.clearProperty(position);
     }
   }
