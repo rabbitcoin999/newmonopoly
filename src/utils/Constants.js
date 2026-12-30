@@ -22,6 +22,23 @@ export const TOKENS = {
   iron: { name: 'Iron', emoji: '🔧', color: 0x4169E1 }
 };
 
+// Distinct per-player colors used for ownership signs and HUD markers.
+// `text` is chosen for contrast against the background.
+export const PLAYER_COLORS = [
+  { hex: 0xe53935, css: '#e53935', text: '#ffffff', name: 'Red' },
+  { hex: 0x1e88e5, css: '#1e88e5', text: '#ffffff', name: 'Blue' },
+  { hex: 0x43a047, css: '#43a047', text: '#ffffff', name: 'Green' },
+  { hex: 0xf9a825, css: '#f9a825', text: '#1a1a1a', name: 'Amber' },
+  { hex: 0x8e24aa, css: '#8e24aa', text: '#ffffff', name: 'Purple' },
+  { hex: 0x00897b, css: '#00897b', text: '#ffffff', name: 'Teal' }
+];
+
+export function getPlayerColor(playerId) {
+  const n = PLAYER_COLORS.length;
+  const idx = ((Number(playerId) || 0) % n + n) % n;
+  return PLAYER_COLORS[idx];
+}
+
 // Property color groups
 export const COLOR_GROUPS = {
   brown: { color: 0x8B4513, name: 'Brown', cssColor: '#8B4513' },

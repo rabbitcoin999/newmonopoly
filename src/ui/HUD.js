@@ -1,6 +1,6 @@
 // Heads-Up Display for game info
 
-import { TOKENS, DICE_FACES } from '../utils/Constants.js';
+import { TOKENS, DICE_FACES, getPlayerColor } from '../utils/Constants.js';
 import { formatMoney } from '../utils/Helpers.js';
 import eventBus from '../utils/EventBus.js';
 
@@ -88,9 +88,10 @@ export class HUD {
     if (!this.currentPlayer) return;
     
     const tokenInfo = TOKENS[this.currentPlayer.token];
+    const color = getPlayerColor(this.currentPlayer.id);
     
     this.currentPlayerInfo.innerHTML = `
-      <div class="player-name">${this.currentPlayer.name}</div>
+      <div class="player-name"><span class="player-color-dot" style="background:${color.css}" title="Player ${this.currentPlayer.id + 1}"></span>${this.currentPlayer.name}</div>
       <div class="player-money">${formatMoney(this.currentPlayer.money)}</div>
       <div class="player-token">${tokenInfo ? tokenInfo.emoji : '?'}</div>
     `;
@@ -124,12 +125,14 @@ export class HUD {
   renderAllPlayers() {
     this.allPlayers.innerHTML = this.players.map(player => {
       const tokenInfo = TOKENS[player.token];
+      const color = getPlayerColor(player.id);
       const isCurrent = this.currentPlayer && player.id === this.currentPlayer.id;
       const statusClass = player.isBankrupt ? 'bankrupt' : (isCurrent ? 'current' : '');
       
       return `
         <div class="player-row ${statusClass}">
           <span class="name">
+            <span class="player-color-dot" style="background:${color.css}" title="Player ${player.id + 1}"></span>
             <span>${tokenInfo ? tokenInfo.emoji : '?'}</span>
             ${player.name}
           </span>

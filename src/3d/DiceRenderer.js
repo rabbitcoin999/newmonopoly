@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import eventBus from '../utils/EventBus.js';
+import { BOARD_TOP_Y } from './boardLayout.js';
 
 export class DiceRenderer {
   constructor(scene) {
@@ -12,6 +13,8 @@ export class DiceRenderer {
     this.rollProgress = 0;
     this.targetValues = [1, 1];
     this.onRollComplete = null;
+    // Resting height so the die's bottom sits on the printed board surface
+    this.restY = BOARD_TOP_Y + 0.15;
     
     this.createDice();
   }
@@ -20,7 +23,7 @@ export class DiceRenderer {
     // Create two dice
     for (let i = 0; i < 2; i++) {
       const die = this.createDie();
-      die.position.set(i * 0.8 - 0.4, 0.3, 2); // Position in front of board center
+      die.position.set(i * 0.8 - 0.4, this.restY, 2); // Position in front of board center
       die.name = `die-${i}`;
       this.dice.push(die);
       this.scene.add(die);
@@ -152,7 +155,7 @@ export class DiceRenderer {
       
       // Bouncing
       const bounce = Math.sin(this.rollProgress * Math.PI * 3) * (1 - easeOut);
-      die.position.y = 0.3 + bounce * 0.5;
+      die.position.y = this.restY + bounce * 0.5;
       
       // Slight horizontal movement
       const wobble = Math.sin(this.rollProgress * Math.PI * 5) * (1 - easeOut) * 0.1;
@@ -179,7 +182,7 @@ export class DiceRenderer {
       die.rotation.x = rot.x;
       die.rotation.y = 0;
       die.rotation.z = rot.z;
-      die.position.y = 0.3;
+      die.position.y = this.restY;
       die.position.x = index * 0.8 - 0.4;
     });
   }

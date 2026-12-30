@@ -12,7 +12,7 @@ export class TokenRenderer {
     this.animations = new Map(); // playerId -> animation data
     
     // Listen for movement events
-    eventBus.on('player:moved', (data) => this.animateMove(data));
+    this.unsubscribeMove = eventBus.on('player:moved', (data) => this.animateMove(data));
   }
 
   // Create a token for a player
@@ -34,6 +34,9 @@ export class TokenRenderer {
 
     this.tokens.set(player.id, tokenMesh);
     this.scene.add(tokenMesh);
+
+    // Place at the player's current space and spread multiple tokens apart
+    this.setTokenPosition(player.id, player.position ?? 0);
 
     return tokenMesh;
   }
@@ -191,7 +194,10 @@ export class TokenRenderer {
           // Animation complete
           const finalPos = anim.path[anim.path.length - 1];
           token.position.copy(finalPos);
+          // Tidy tokens sharing the destination space into non-overlapping slots
+          const spaceIndex = this.boardRenderer.getNearestSpaceIndex(finalPos.x, finalPos.z);
           this.animations.delete(playerId);
+          this.repositionTokensAtSpace(spaceIndex);
           
           // Emit animation complete event
           eventBus.emit('token:moveComplete', { playerId });
@@ -246,6 +252,10 @@ export class TokenRenderer {
 
   // Cleanup
   dispose() {
+    if (this.unsubscribeMove) {
+      this.unsubscribeMove();
+      this.unsubscribeMove = null;
+    }
     this.tokens.forEach((token) => {
       this.scene.remove(token);
       token.geometry.dispose();

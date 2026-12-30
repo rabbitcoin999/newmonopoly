@@ -1,8 +1,15 @@
 // Three.js Scene Manager
+// Owns the renderer, camera, lights and graphics-quality application.
+// Room decoration, board, tokens etc. are created by GameController and added
+// to `scene`.
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import eventBus from '../utils/EventBus.js';
+import { getQuality } from './GraphicsQuality.js';
+
+const DEFAULT_CAMERA = { x: 0, y: 11, z: 7.8 };
 
 export class SceneManager {
   constructor(canvas) {
@@ -13,103 +20,196 @@ export class SceneManager {
     this.controls = null;
     this.animationId = null;
     this.clock = new THREE.Clock();
-    
+
+    this.keyLight = null;
+    this.fillLight = null;
+    this.hemiLight = null;
+
+    this.envMap = null;
+    this.envRT = null;
+
+    this.quality = getQuality();
+    this.unsubscribeQuality = null;
+    this.onWindowResizeBound = () => this.onResize();
+
     this.init();
   }
 
   init() {
     // Create scene
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x1a1a2e);
+    this.scene.background = new THREE.Color(0x15110d);
 
     // Create camera
     const aspect = window.innerWidth / window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(60, aspect, 0.1, 1000);
-    this.camera.position.set(0, 15, 12);
+    this.camera = new THREE.PerspectiveCamera(60, aspect, 0.1, 200);
+    this.camera.position.set(DEFAULT_CAMERA.x, DEFAULT_CAMERA.y, DEFAULT_CAMERA.z);
     this.camera.lookAt(0, 0, 0);
 
-    // Create renderer
-    this.renderer = new THREE.WebGLRenderer({ 
+    // Create renderer (created once so MSAA/context stays stable across
+    // quality switches - quality only toggles resolution, shadows, env)
+    this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
-      powerPreference: 'low-power'
+      powerPreference: 'high-performance'
     });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    // Cap pixel ratio to 1.5 to reduce GPU memory pressure on
-    // low-VRAM machines (prevents GL_OUT_OF_MEMORY stalls)
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
 
-    // Create controls
+    // Create controls - orbit stays inside the room walls
     this.controls = new OrbitControls(this.camera, this.canvas);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.05;
     this.controls.minDistance = 5;
-    this.controls.maxDistance = 30;
+    this.controls.maxDistance = 13.5;
     this.controls.maxPolarAngle = Math.PI / 2.1; // Prevent going below table
-    this.controls.target.set(0, 0, 0);
+    this.controls.minPolarAngle = 0.15;
+    this.controls.target.set(0, 0.15, 0.2);
 
     // Setup lighting
     this.setupLighting();
 
     this.fitCamera(aspect);
 
+    // Apply persisted graphics preset (and react to live changes)
+    this.applyQuality(this.quality);
+    this.unsubscribeQuality = eventBus.on('graphics:qualityChanged', ({ quality }) => {
+      this.applyQuality(quality);
+    });
+
     // Handle resize
-    window.addEventListener('resize', () => this.onResize());
+    window.addEventListener('resize', this.onWindowResizeBound);
 
     // Start render loop
     this.animate();
   }
 
   setupLighting() {
-    // Ambient light (warm room feel)
-    const ambientLight = new THREE.AmbientLight(0xfff5e6, 0.4);
-    this.scene.add(ambientLight);
+    // Warm/cool hemisphere for soft ambient fill (also colors shadow sides)
+    this.hemiLight = new THREE.HemisphereLight(0xfff1dc, 0x3a2a1e, 1.0);
+    this.scene.add(this.hemiLight);
 
-    // Main overhead light
-    const mainLight = new THREE.DirectionalLight(0xffffff, 0.8);
-    mainLight.position.set(5, 15, 5);
-    mainLight.castShadow = true;
-    mainLight.shadow.mapSize.width = 1024;
-    mainLight.shadow.mapSize.height = 1024;
-    mainLight.shadow.camera.near = 0.5;
-    mainLight.shadow.camera.far = 50;
-    mainLight.shadow.camera.left = -15;
-    mainLight.shadow.camera.right = 15;
-    mainLight.shadow.camera.top = 15;
-    mainLight.shadow.camera.bottom = -15;
-    this.scene.add(mainLight);
+    // Main shadow-casting key light above the table
+    const keyLight = new THREE.DirectionalLight(0xfff0d8, 2.5);
+    keyLight.position.set(6, 14, 6);
+    keyLight.target.position.set(0, 0, 0);
+    keyLight.castShadow = true;
+    const shadow = keyLight.shadow;
+    shadow.mapSize.width = 1024;
+    shadow.mapSize.height = 1024;
+    shadow.camera.near = 0.5;
+    shadow.camera.far = 40;
+    shadow.camera.left = -8;
+    shadow.camera.right = 8;
+    shadow.camera.top = 8;
+    shadow.camera.bottom = -8;
+    shadow.bias = -0.0004;
+    shadow.normalBias = 0.02;
+    this.scene.add(keyLight);
+    this.scene.add(keyLight.target);
+    this.keyLight = keyLight;
 
-    // Fill light (softer, from opposite side)
-    const fillLight = new THREE.DirectionalLight(0xffeedd, 0.3);
-    fillLight.position.set(-5, 10, -5);
-    this.scene.add(fillLight);
+    // Cool fill from the opposite side, no shadows
+    this.fillLight = new THREE.DirectionalLight(0x9fb8ff, 0.65);
+    this.fillLight.position.set(-7, 8, -6);
+    this.scene.add(this.fillLight);
 
-    // Warm point light (simulating fireplace glow)
-    const warmLight = new THREE.PointLight(0xff6b35, 0.5, 20);
-    warmLight.position.set(-8, 2, -8);
-    this.scene.add(warmLight);
+    // Note: warm point lights (fireplace, floor lamp) live in Room.js and are
+    // toggled by the active graphics preset.
+  }
+
+  // Lazily build the PMREM environment map (only when a preset enables it)
+  ensureEnvironment() {
+    if (this.envMap) return this.envMap;
+    if (!this.renderer) return null;
+    if (this.renderer.getContext().isContextLost?.()) return null;
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envScene = new RoomEnvironment(this.renderer);
+    const envRT = pmrem.fromScene(envScene, 0.04);
+    this.envRT = envRT;
+    this.envMap = envRT.texture;
+
+    envScene.dispose();
+    pmrem.dispose();
+    return this.envMap;
+  }
+
+  // Apply a graphics preset live (pixel ratio, shadows, environment)
+  applyQuality(quality = getQuality()) {
+    const preset = quality || getQuality();
+    this.quality = preset;
+    if (!this.renderer) return;
+
+    const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+    this.renderer.setPixelRatio(Math.min(dpr, preset.pixelRatioCap));
+
+    // Shadows
+    const wantShadows = !!preset.shadows;
+    const shadowToggleChanged = this.renderer.shadowMap.enabled !== wantShadows;
+    this.renderer.shadowMap.enabled = wantShadows;
+    let materialChanged = shadowToggleChanged;
+
+    if (this.keyLight) {
+      this.keyLight.castShadow = wantShadows;
+      const size = preset.shadowMapSize || 1024;
+      const shadow = this.keyLight.shadow;
+      if (shadow.mapSize.x !== size) {
+        shadow.mapSize.set(size, size);
+        if (shadow.map) {
+          shadow.map.dispose();
+          shadow.map = null;
+        }
+      }
+    }
+
+    // Environment reflections
+    const wantEnv = !!preset.environment;
+    const env = wantEnv ? this.ensureEnvironment() : null;
+    if (this.scene.environment !== env) {
+      this.scene.environment = env;
+      materialChanged = true;
+    }
+
+    if (materialChanged) this.refreshMaterialPrograms();
+  }
+
+  // Shader programs depend on shadow/env state; flag materials for rebuild
+  refreshMaterialPrograms() {
+    if (!this.scene) return;
+    this.scene.traverse((obj) => {
+      if (obj.isSprite) return;
+      const material = obj.material;
+      if (!material) return;
+      if (Array.isArray(material)) {
+        material.forEach(m => { m.needsUpdate = true; });
+      } else {
+        material.needsUpdate = true;
+      }
+    });
   }
 
   animate() {
     this.animationId = requestAnimationFrame(() => this.animate());
-    
+
     const delta = this.clock.getDelta();
-    
+
     // Update controls
     this.controls.update();
-    
+
     // Emit update event for animations (continue even if the WebGL
     // context is lost, so game logic and animations keep progressing)
     eventBus.emit('scene:update', { delta });
-    
+
     // Skip the render call if the WebGL context is lost (GPU out of
     // memory); rendering resumes automatically when context is restored.
     if (this.renderer.getContext().isContextLost?.()) {
       return;
     }
-    
+
     // Render
     this.renderer.render(this.scene, this.camera);
   }
@@ -117,9 +217,9 @@ export class SceneManager {
   onResize() {
     const width = window.innerWidth;
     const height = window.innerHeight;
-    
+
     this.fitCamera(width / height);
-    
+
     this.renderer.setSize(width, height);
   }
 
@@ -140,20 +240,20 @@ export class SceneManager {
     this.scene.remove(object);
   }
 
-  // Set camera position with smooth transition
+  // Set camera position
   setCameraPosition(x, y, z, lookAt = null) {
-    // For now, instant move. Animation can be added later.
     this.camera.position.set(x, y, z);
     if (lookAt) {
       this.controls.target.copy(lookAt);
     }
+    this.controls.update();
   }
 
   // Focus camera on a position
   focusOn(position, distance = 10) {
     const target = new THREE.Vector3(position.x, 0, position.z);
     this.controls.target.copy(target);
-    
+
     // Position camera above and back from target
     this.camera.position.set(
       position.x,
@@ -164,21 +264,36 @@ export class SceneManager {
 
   // Reset camera to default view
   resetCamera() {
-    this.camera.position.set(0, 15, 12);
-    this.controls.target.set(0, 0, 0);
+    this.camera.position.set(DEFAULT_CAMERA.x, DEFAULT_CAMERA.y, DEFAULT_CAMERA.z);
+    this.controls.target.set(0, 0.15, 0.2);
+    this.controls.update();
   }
 
   // Cleanup
   dispose() {
     if (this.animationId) {
       cancelAnimationFrame(this.animationId);
+      this.animationId = null;
     }
-    
-    this.controls.dispose();
+    window.removeEventListener('resize', this.onWindowResizeBound);
+    if (this.unsubscribeQuality) {
+      this.unsubscribeQuality();
+      this.unsubscribeQuality = null;
+    }
+
+    if (this.controls) this.controls.dispose();
+
+    if (this.scene) this.scene.environment = null;
+    if (this.envRT) {
+      this.envRT.dispose();
+      this.envRT = null;
+    }
+    this.envMap = null;
+
     this.renderer.dispose();
-    
-    // Dispose geometries and materials
-    this.scene.traverse((object) => {
+
+    // Dispose geometries and materials left on the scene
+    this.scene?.traverse((object) => {
       if (object.geometry) object.geometry.dispose();
       if (object.material) {
         if (Array.isArray(object.material)) {

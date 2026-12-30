@@ -57,6 +57,23 @@
             <button id="properties-btn" class="save-game-btn" title="My Properties (P)">🏠</button>
             <button id="save-game-btn" class="save-game-btn" title="Save Game">💾</button>
             <button id="sound-btn" class="save-game-btn" title="Sound Settings">🔊</button>
+            <button id="graphics-btn" class="save-game-btn" title="Graphics Settings">⚙️</button>
+          </div>
+          <div id="graphics-popover" class="graphics-popover hidden">
+            <div class="graphics-title">Graphics Quality</div>
+            <button class="graphics-option" data-quality="performance" aria-pressed="false">
+              <span class="graphics-option-label">Performance</span>
+              <span class="graphics-option-desc">1× res · no shadows</span>
+            </button>
+            <button class="graphics-option" data-quality="balanced" aria-pressed="false">
+              <span class="graphics-option-label">Balanced</span>
+              <span class="graphics-option-desc">1.5× res · 1024 shadows · full room</span>
+            </button>
+            <button class="graphics-option" data-quality="high" aria-pressed="false">
+              <span class="graphics-option-label">High</span>
+              <span class="graphics-option-desc">2× res · 2048 shadows · best visuals</span>
+            </button>
+            <div id="graphics-hint" class="graphics-hint"></div>
           </div>
           <div id="sound-popover" class="sound-popover hidden">
             <label class="sound-option">

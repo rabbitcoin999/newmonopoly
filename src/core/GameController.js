@@ -9,7 +9,7 @@ import { Room } from '../3d/Room.js';
 import { BoardRenderer } from '../3d/BoardRenderer.js';
 import { TokenRenderer } from '../3d/TokenRenderer.js';
 import { DiceRenderer } from '../3d/DiceRenderer.js';
-import { HouseRenderer } from '../3d/HouseRenderer.js';
+import { PropertyRenderer } from '../3d/PropertyRenderer.js';
 import { SetupScreen } from '../ui/SetupScreen.js';
 import { HUD } from '../ui/HUD.js';
 import { PropertyPopup } from '../ui/PropertyPopup.js';
@@ -22,6 +22,7 @@ import { JailModal } from '../ui/JailModal.js';
 import { DebtModal } from '../ui/DebtModal.js';
 import { SaveModal } from '../ui/SaveModal.js';
 import { SoundSettings } from '../ui/SoundSettings.js';
+import { GraphicsSettings } from '../ui/GraphicsSettings.js';
 import { audioManager } from '../audio/AudioManager.js';
 import { AIPlayer } from '../ai/AIPlayer.js';
 import { TURN_PHASES, PLAYER_TYPES, GAME_PHASES } from '../utils/Constants.js';
@@ -36,7 +37,8 @@ export class GameController {
     this.boardRenderer = null;
     this.tokenRenderer = null;
     this.diceRenderer = null;
-    this.houseRenderer = null;
+    this.propertyRenderer = null;
+    this.graphicsSettings = null;
     this.setupScreen = null;
     this.hud = null;
     this.propertyPopup = null;
@@ -121,8 +123,15 @@ export class GameController {
   // UI modals/panels are created once in createUI() - rebuilding them here
   // would duplicate DOM elements and event listeners.
   buildGameWorld() {
-    // Tear down any previous 3D world (restart or in-game load)
+    // Tear down any previous 3D world (restart or in-game load).
+    // Dispose event-listening renderers first so stale world objects don't
+    // linger in the event bus or GPU memory.
     if (this.sceneManager) {
+      if (this.propertyRenderer) { this.propertyRenderer.dispose(); this.propertyRenderer = null; }
+      if (this.tokenRenderer) { this.tokenRenderer.dispose(); this.tokenRenderer = null; }
+      if (this.diceRenderer) { this.diceRenderer.dispose(); this.diceRenderer = null; }
+      if (this.boardRenderer) { this.boardRenderer.dispose(); this.boardRenderer = null; }
+      if (this.room) { this.room.dispose(); this.room = null; }
       this.sceneManager.dispose();
       this.sceneManager = null;
     }
@@ -134,7 +143,11 @@ export class GameController {
     this.boardRenderer = new BoardRenderer(this.sceneManager.scene);
     this.diceRenderer = new DiceRenderer(this.sceneManager.scene);
     this.tokenRenderer = new TokenRenderer(this.sceneManager.scene, this.boardRenderer);
-    this.houseRenderer = new HouseRenderer(this.sceneManager.scene);
+    this.propertyRenderer = new PropertyRenderer(
+      this.sceneManager.scene,
+      this.boardRenderer,
+      () => this.gameState
+    );
     
     // Show game screen
     document.getElementById('game-screen').classList.add('active');
@@ -159,6 +172,7 @@ export class GameController {
     this.jailModal = new JailModal();
     this.debtModal = new DebtModal(() => this.gameState);
     this.soundSettings = new SoundSettings();
+    this.graphicsSettings = new GraphicsSettings();
   }
 
   // Create tokens, AI controllers, and managers for the current game state
@@ -242,12 +256,8 @@ export class GameController {
       this.tokenRenderer.setTokenPosition(player.id, player.position);
     });
     
-    // Rebuild houses/hotels from property data
-    this.gameState.propertyManager.properties.forEach((prop, position) => {
-      if (prop.houses > 0) {
-        this.houseRenderer.updateProperty(position, prop.houses);
-      }
-    });
+    // Rebuild houses/hotels and ownership signs from property data
+    if (this.propertyRenderer) this.propertyRenderer.syncAll();
     
     // HUD
     this.hud.players = this.gameState.players;
@@ -891,7 +901,7 @@ export class GameController {
 
   // Cleanup
   dispose() {
-    if (this.houseRenderer) this.houseRenderer.dispose();
+    if (this.propertyRenderer) this.propertyRenderer.dispose();
     if (this.tokenRenderer) this.tokenRenderer.dispose();
     if (this.diceRenderer) this.diceRenderer.dispose();
     if (this.boardRenderer) this.boardRenderer.dispose();
