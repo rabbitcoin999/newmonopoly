@@ -52,9 +52,9 @@ export class AuctionModal {
         </div>
         <div class="auction-controls">
           <div class="bid-input-group">
-            <button id="auction-bid-down" class="bid-adjust">-10</button>
-            <input type="number" id="auction-bid-input" value="1" min="1">
-            <button id="auction-bid-up" class="bid-adjust">+10</button>
+            <button id="auction-bid-down" class="bid-adjust" aria-label="Decrease bid">-10</button>
+            <input type="number" id="auction-bid-input" aria-label="Bid amount" value="1" min="1">
+            <button id="auction-bid-up" class="bid-adjust" aria-label="Increase bid">+10</button>
           </div>
           <div class="bid-buttons">
             <button id="auction-bid-btn" class="action-btn primary">Place Bid</button>

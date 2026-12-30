@@ -29,26 +29,26 @@ export class TradeModal {
             <h3 id="trade-offer-title">You Offer</h3>
             <div class="trade-properties" id="trade-offer-properties"></div>
             <div class="trade-money">
-              <label>Money: $</label>
-              <input type="number" id="trade-offer-money" value="0" min="0">
+              <label for="trade-offer-money">Money: $</label>
+              <input type="number" id="trade-offer-money" aria-label="Money offered" value="0" min="0">
             </div>
             <div class="trade-jail-cards">
-              <label>Jail Cards:</label>
-              <input type="number" id="trade-offer-jail" value="0" min="0" max="2">
+              <label for="trade-offer-jail">Jail Cards:</label>
+              <input type="number" id="trade-offer-jail" aria-label="Jail cards offered" value="0" min="0" max="2">
             </div>
           </div>
-          
+
           <!-- Request panel -->
           <div class="trade-panel request-panel">
             <h3 id="trade-request-title">You Request</h3>
             <div class="trade-properties" id="trade-request-properties"></div>
             <div class="trade-money">
-              <label>Money: $</label>
-              <input type="number" id="trade-request-money" value="0" min="0">
+              <label for="trade-request-money">Money: $</label>
+              <input type="number" id="trade-request-money" aria-label="Money requested" value="0" min="0">
             </div>
             <div class="trade-jail-cards">
-              <label>Jail Cards:</label>
-              <input type="number" id="trade-request-jail" value="0" min="0" max="2">
+              <label for="trade-request-jail">Jail Cards:</label>
+              <input type="number" id="trade-request-jail" aria-label="Jail cards requested" value="0" min="0" max="2">
             </div>
           </div>
         </div>
@@ -212,7 +212,7 @@ export class TradeModal {
       item.innerHTML = `
         ${colorBar}
         <span class="property-name">${space.name}</span>
-        <input type="checkbox" class="property-checkbox" data-type="${type}" data-position="${pos}">
+        <input type="checkbox" class="property-checkbox" aria-label="Trade ${space.name}" data-type="${type}" data-position="${pos}">
       `;
       
       const checkbox = item.querySelector('.property-checkbox');

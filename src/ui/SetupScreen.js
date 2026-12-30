@@ -62,11 +62,11 @@ export class SetupScreen {
       
       slot.innerHTML = `
         <span style="font-size: 1.2rem; min-width: 30px;">${i + 1}.</span>
-        <input type="text" placeholder="Player ${i + 1}" value="Player ${i + 1}" data-field="name">
-        <select class="token-select" data-field="token">
+        <input type="text" id="player-name-${i}" name="player-name-${i}" aria-label="Player ${i + 1} name" placeholder="Player ${i + 1}" value="Player ${i + 1}" data-field="name">
+        <select class="token-select" id="player-token-${i}" name="player-token-${i}" aria-label="Player ${i + 1} token" data-field="token">
           ${this.renderTokenOptions(defaultToken)}
         </select>
-        <select data-field="type">
+        <select id="player-type-${i}" name="player-type-${i}" aria-label="Player ${i + 1} type" data-field="type">
           <option value="${PLAYER_TYPES.HUMAN}">Human</option>
           <option value="${PLAYER_TYPES.AI_EASY}" ${i > 0 ? 'selected' : ''}>AI Easy</option>
           <option value="${PLAYER_TYPES.AI_MEDIUM}">AI Medium</option>
