@@ -396,6 +396,8 @@ export class GameController {
     
     // Never roll on a human's behalf if the turn changed while waiting
     if (this.gameState.getCurrentPlayer() !== player) return;
+    // Never roll while an unresolved debt modal is open
+    if (this.gameState.awaitingDebt) return;
     
     // AI rolls dice
     this.handleRollDice();
@@ -411,6 +413,7 @@ export class GameController {
   handleRollDice() {
     if (this.isAnimating) return;
     if (this.gameState.turnPhase !== TURN_PHASES.PRE_ROLL) return;
+    if (this.gameState.awaitingDebt) return; // debt modal must be resolved first
     
     const player = this.gameState.getCurrentPlayer();
     
@@ -727,11 +730,24 @@ export class GameController {
       }
       return;
     }
+    // More debts may still be queued - the modal handles them; nothing to resume yet
+    if (this.gameState.awaitingDebt) return;
     const player = this.gameState.getCurrentPlayer();
-    // If the debtor went bankrupt, they can't take any more actions -
-    // advance the turn for them (game over was already checked above)
+    // If the debtor went bankrupt, they can't take any more actions - advance
+    // the turn for them, but ONLY if they were the current player. A bankrupt
+    // non-current player (e.g. they owed rent from a card) must not skip
+    // whoever is actually playing.
     if (data && data.bankrupt) {
-      this.handleEndTurn();
+      if (data.player && data.player.id === player.id) {
+        this.handleEndTurn();
+      } else {
+        // Non-current player went bankrupt - resume the current turn
+        if (player.isAI()) {
+          this.scheduleAIEndTurn();
+        } else {
+          this.checkTurnComplete();
+        }
+      }
       return;
     }
     // Otherwise the current player may be an AI whose end-turn was

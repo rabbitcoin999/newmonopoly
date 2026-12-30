@@ -29,9 +29,9 @@ check('awaitingDebt true', gs.awaitingDebt === true);
 
 // Serialize
 const json = gs.toJSON();
-console.log('toJSON pendingDebt:', JSON.stringify(json.pendingDebt));
-check('pendingDebt serialized', json.pendingDebt && json.pendingDebt.amount === 200);
-check('pendingDebt has player id', json.pendingDebt.player === human.id);
+console.log('toJSON pendingDebts:', JSON.stringify(json.pendingDebts));
+check('pendingDebt serialized', json.pendingDebts?.length === 1 && json.pendingDebts[0].amount === 200);
+check('pendingDebt has player id', json.pendingDebts[0].player === human.id);
 
 // Load into fresh state
 const gs2 = new GameState();
@@ -41,6 +41,26 @@ check('pendingDebt amount restored', gs2.pendingDebt.amount === 200);
 check('pendingDebt player resolved', gs2.pendingDebt.player.id === human.id);
 check('pendingDebt creditor null', gs2.pendingDebt.creditor === null);
 check('awaitingDebt true after load', gs2.awaitingDebt === true);
+
+// Legacy single-debt save format also loads
+const legacy = { ...json, pendingDebts: undefined, pendingDebt: json.pendingDebts[0] };
+const gs3 = new GameState();
+gs3.fromJSON(legacy);
+check('legacy pendingDebt format loads', gs3.pendingDebt?.amount === 200);
+
+// Creditor with id 0 must not be lost (Player 1 is falsy if checked loosely)
+const gs4 = new GameState();
+gs4.initGame([
+  { token: 'dog', name: 'P1', type: 'human' },
+  { token: 'car', name: 'P2', type: 'human' }
+]);
+const payer4 = gs4.players[1];
+const creditor4 = gs4.players[0]; // id 0 (the falsy-id edge case)
+payer4.money = 10;
+gs4.requestPayment(payer4, 200, creditor4, 'Rent');
+const json4 = JSON.parse(JSON.stringify(gs4.toJSON()));
+gs4.fromJSON(json4);
+check('creditor id 0 survives save/load', gs4.pendingDebt.creditor !== null && gs4.pendingDebt.creditor.id === 0);
 
 // Resolve debt after load
 const human2 = gs2.players[0];

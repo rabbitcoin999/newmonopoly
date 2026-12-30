@@ -57,7 +57,7 @@ check('AI went bankrupt when hopeless', res2.bankrupt === true && ai.isBankrupt)
 check('creditor got AI remaining cash ($0)', human.money === b0);
 
 // --- Test 3: human debt pending + resolve ---
-gs.pendingDebt = null;
+gs.pendingDebts = [];
 human.money = 20;
 const res3 = gs.requestPayment(human, 400, null, 'Test tax');
 check('human debt is pending', res3.pending === true && !!gs.pendingDebt);
@@ -68,15 +68,57 @@ const ok = gs.resolveDebt();
 check('resolveDebt pays debt', ok && human.money === 0 && gs.pendingDebt === null);
 check('turnPhase back to POST_ROLL', gs.turnPhase === TURN_PHASES.POST_ROLL);
 
-// --- Test 4: human bankruptcy path ---
-gs.pendingDebt = null;
+// --- Test 3b: tax payment advances the turn (no freeze) ---
+gs.pendingDebts = [];
+gs.turnPhase = TURN_PHASES.LANDED;
+human.money = 500;
+gs.handleTax(human, { position: 4, name: 'Income Tax', amount: 200 });
+check('tax paid -> turn advances to POST_ROLL', gs.turnPhase === TURN_PHASES.POST_ROLL && human.money === 300);
+
+// --- Test 3c: multiple pending debts queue up (pay-each-player card) ---
+gs.pendingDebts = [];
+gs.phase = 'playing';
+ai.isBankrupt = false; // revive AI to act as creditor again
+human.money = 40;
+const d1 = gs.requestPayment(human, 50, ai, 'Pay each 1');
+const d2 = gs.requestPayment(human, 50, null, 'Pay each 2');
+const d3 = gs.requestPayment(human, 50, ai, 'Pay each 3');
+check('pay-each queues 3 debts', d1.pending && d2.pending && d3.pending && gs.pendingDebts.length === 3);
+check('first debt is front of queue', gs.pendingDebt.reason === 'Pay each 1');
+// Declaring bankruptcy on the first debt voids the rest
 human.money = 5;
-gs.requestPayment(human, 3000, gs.players[1].isBankrupt ? null : gs.players[1], 'Big debt');
+gs.resolveDebtBankruptcy();
+check('bankruptcy voids remaining debts of the bankrupt player', gs.pendingDebts.length === 0);
+check('first creditor got remaining cash', ai.money === 5);
+check('requestPayment on bankrupt player is a no-op', gs.requestPayment(human, 100, null, 'x').paid === true);
+
+// --- Test 4: human bankruptcy path ---
+gs.pendingDebts = [];
+human.isBankrupt = false;
+human.money = 5;
+gs.requestPayment(human, 3000, null, 'Big debt');
 const res4 = gs.resolveDebtBankruptcy();
 check('human bankruptcy resolved', res4 && human.isBankrupt);
 
 // --- Test 5: win condition ---
 check('game over when 1 active player left', gs.phase === 'game_over' || gs.getActivePlayers().length <= 1);
+
+// --- Test 6: save/load keeps creditor with id 0 (Player 1) ---
+const gs2 = new GameState();
+gs2.initGame([
+  { token: 'dog', name: 'P1', type: 'human' },
+  { token: 'car', name: 'P2', type: 'human' } // both human so debts queue
+]);
+const p1 = gs2.players[0]; // creditor with id 0 (the falsy-id edge case)
+const p2 = gs2.players[1];
+// Debtor is P2, creditor is P1
+p2.money = 10;
+gs2.requestPayment(p2, 200, p1, 'Rent from P2');
+const saved = JSON.parse(JSON.stringify(gs2.toJSON()));
+check('toJSON serializes queue with creditor id', saved.pendingDebts?.[0]?.creditor === 0);
+gs2.fromJSON(saved);
+check('creditor with id 0 restored correctly', gs2.pendingDebt.creditor !== null && gs2.pendingDebt.creditor.id === 0);
+check('debtor restored', gs2.pendingDebt.player.id === p2.id);
 
 console.log(failures === 0 ? '\nALL TESTS PASSED' : `\n${failures} TEST(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

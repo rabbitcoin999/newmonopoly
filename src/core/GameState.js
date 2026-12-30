@@ -25,6 +25,7 @@ export class GameState {
     this.winner = null;
     this.pendingCard = null; // Card being executed
     this.pendingCardRent = null; // Special rent modifier from card
+    this.pendingDebts = []; // Queue of unresolved human debts (FIFO)
   }
 
   // Initialize game with player configs
@@ -38,6 +39,7 @@ export class GameState {
     this.currentPlayerIndex = 0;
     this.turnNumber = 1;
     this.doublesCount = 0;
+    this.pendingDebts = [];
     
     eventBus.emit('game:started', { 
       players: this.players,
@@ -119,7 +121,9 @@ export class GameState {
             eventBus.emit('player:leftJail', { player, method: 'forced' });
             this.movePlayer(player, roll.total);
           };
-        } else {
+        } else if (!result.bankrupt) {
+          // A bankrupt player cannot leave jail or move - the turn logic
+          // handles the bankruptcy (win check / turn advance)
           player.leaveJail();
           eventBus.emit('player:leftJail', { player, method: 'forced' });
           this.movePlayer(player, roll.total);
@@ -385,7 +389,11 @@ export class GameState {
   // Handle tax
   handleTax(player, space) {
     eventBus.emit('tax:paid', { player, amount: space.amount, space });
-    this.requestPayment(player, space.amount, null, space.name);
+    const result = this.requestPayment(player, space.amount, null, space.name);
+    // Only advance the turn when the payment settled immediately; a pending
+    // debt keeps the turn paused until the debt modal resolves it
+    // (resolveDebt / resolveDebtBankruptcy set POST_ROLL).
+    if (!result.pending) this.turnPhase = TURN_PHASES.POST_ROLL;
   }
 
   // Handle Chance card
@@ -542,9 +550,10 @@ export class GameState {
   executePayAllCard(player, card) {
     const otherPlayers = this.players.filter(p => p.id !== player.id && !p.isBankrupt);
 
-    otherPlayers.forEach(other => {
+    for (const other of otherPlayers) {
+      if (player.isBankrupt) break; // out of money - remaining creditors get nothing
       this.requestPayment(player, card.amount, other, `Paid ${other.name}`);
-    });
+    }
   }
 
   // Find nearest utility from position
@@ -584,6 +593,7 @@ export class GameState {
   endTurn() {
     // A human's unresolved debt blocks the turn from ending
     if (this.awaitingDebt) return;
+    if (this.phase === GAME_PHASES.GAME_OVER) return;
 
     if (this.turnPhase !== TURN_PHASES.POST_ROLL) {
       // If rolled doubles and not in jail, can roll again
@@ -800,6 +810,7 @@ export class GameState {
   // or { bankrupt: true } (AI went bankrupt mid-payment).
   requestPayment(player, amount, creditor = null, reason = '') {
     if (amount <= 0) return { paid: true };
+    if (player.isBankrupt) return { paid: true }; // nothing can be collected
 
     if (player.money < amount) {
       if (player.isAI()) {
@@ -834,10 +845,29 @@ export class GameState {
 
     // Human owes more than they have - pause the turn until the debt
     // modal resolves it (pay via asset sales, or declare bankruptcy).
-    this.pendingDebt = { player, amount, creditor, reason };
-    eventBus.emit('player:cannotAfford', { player, amount, creditor });
-    eventBus.emit('player:debt', { player, amount, creditor, reason });
+    // Debts queue up (e.g. "pay each player" can create several at once);
+    // only the first one triggers the modal, later ones show in sequence.
+    this.pendingDebts.push({ player, amount, creditor, reason, afterPay: null });
+    if (this.pendingDebts.length === 1) {
+      eventBus.emit('player:cannotAfford', { player, amount, creditor });
+      eventBus.emit('player:debt', { player, amount, creditor, reason });
+    }
     return { pending: true };
+  }
+
+  // Show the next queued debt (if any) once the front one is settled
+  showNextDebt() {
+    if (this.phase === GAME_PHASES.GAME_OVER) {
+      this.pendingDebts = [];
+      return;
+    }
+    const next = this.pendingDebts[0];
+    if (next) {
+      eventBus.emit('player:debt', {
+        player: next.player, amount: next.amount,
+        creditor: next.creditor, reason: next.reason
+      });
+    }
   }
 
   // Human paid off the pending debt from the debt modal
@@ -846,7 +876,7 @@ export class GameState {
     if (!debt) return false;
     if (debt.player.money < debt.amount) return false;
 
-    this.pendingDebt = null;
+    this.pendingDebts.shift();
     debt.player.removeMoney(debt.amount);
     if (debt.creditor) debt.creditor.addMoney(debt.amount);
 
@@ -857,6 +887,7 @@ export class GameState {
     if (typeof debt.afterPay === 'function') debt.afterPay();
     this.turnPhase = TURN_PHASES.POST_ROLL;
     eventBus.emit('debt:resolved', { player: debt.player });
+    this.showNextDebt();
     return true;
   }
 
@@ -865,17 +896,26 @@ export class GameState {
     const debt = this.pendingDebt;
     if (!debt) return false;
 
-    this.pendingDebt = null;
+    this.pendingDebts.shift();
+    // The bankrupt player hands everything to this creditor - any other
+    // outstanding debts they still owe are void (simplified official rules)
+    this.pendingDebts = this.pendingDebts.filter(d => d.player !== debt.player);
     // declareBankruptcy() transfers the remaining cash to the creditor
     this.declareBankruptcy(debt.player, debt.creditor);
     this.turnPhase = TURN_PHASES.POST_ROLL;
     eventBus.emit('debt:resolved', { player: debt.player, bankrupt: true });
+    this.showNextDebt();
     return true;
+  }
+
+  // The front debt in the queue (null when none) - kept for compatibility
+  get pendingDebt() {
+    return this.pendingDebts[0] || null;
   }
 
   // Whether the current turn may end (blocked while a debt is unresolved)
   get awaitingDebt() {
-    return !!this.pendingDebt;
+    return this.pendingDebts.length > 0;
   }
 
   // Declare bankruptcy
@@ -928,6 +968,12 @@ export class GameState {
 
   // Serialize game state for saving
   toJSON() {
+    const serializeDebt = (d) => ({
+      player: d.player.id,
+      creditor: d.creditor?.id ?? null,
+      amount: d.amount,
+      reason: d.reason
+    });
     return {
       phase: this.phase,
       turnPhase: this.turnPhase,
@@ -938,12 +984,7 @@ export class GameState {
       lastDiceRoll: this.lastDiceRoll,
       cardDeck: this.cardDeck.toJSON(),
       propertyManager: this.propertyManager.toJSON(),
-      pendingDebt: this.pendingDebt ? {
-        player: this.pendingDebt.player.id,
-        creditor: this.pendingDebt.creditor?.id ?? null,
-        amount: this.pendingDebt.amount,
-        reason: this.pendingDebt.reason
-      } : null
+      pendingDebts: this.pendingDebts.map(serializeDebt)
     };
   }
 
@@ -958,16 +999,18 @@ export class GameState {
     this.lastDiceRoll = data.lastDiceRoll || null;
     if (data.cardDeck) this.cardDeck.fromJSON(data.cardDeck);
     this.propertyManager.fromJSON(data.propertyManager);
-    if (data.pendingDebt) {
-      const p = this.players.find(x => x.id === data.pendingDebt.player);
-      const c = data.pendingDebt.creditor ? this.players.find(x => x.id === data.pendingDebt.creditor) : null;
-      this.pendingDebt = {
-        player: p,
-        creditor: c,
-        amount: data.pendingDebt.amount,
-        reason: data.pendingDebt.reason
-      };
-    }
+    // Support both the current queue format and legacy single-debt saves.
+    // creditor id 0 is valid (Player 1), so the check must be != null.
+    const savedDebts = data.pendingDebts || (data.pendingDebt ? [data.pendingDebt] : []);
+    this.pendingDebts = savedDebts
+      .map(d => ({
+        player: this.players.find(x => x.id === d.player),
+        creditor: d.creditor != null ? this.players.find(x => x.id === d.creditor) : null,
+        amount: d.amount,
+        reason: d.reason,
+        afterPay: null
+      }))
+      .filter(d => d.player);
   }
 }
 
