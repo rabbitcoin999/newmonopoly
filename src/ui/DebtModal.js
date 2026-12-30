@@ -77,6 +77,12 @@ export class DebtModal {
 
   setupEventListeners() {
     eventBus.on('player:debt', (data) => this.show(data));
+    // Safety: if the debt being displayed got resolved through another path
+    // (e.g. a queued debt settled elsewhere), close instead of going stale
+    eventBus.on('debt:resolved', () => {
+      const gs = this.gameState;
+      if (this.isActive && (!gs || !gs.awaitingDebt)) this.hide();
+    });
   }
 
   // All color groups (in board order) in which the debtor owns property
