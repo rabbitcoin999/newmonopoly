@@ -5,6 +5,8 @@ import eventBus from '../utils/EventBus.js';
 
 export class CardPopup {
   constructor() {
+    this.queue = [];
+    this.autoHideTimer = null;
     this.createPopup();
     this.setupEventListeners();
   }
@@ -37,6 +39,11 @@ export class CardPopup {
   }
 
   showCard(data) {
+    // A card can move you onto another card space: show them one at a time
+    if (!this.popup.classList.contains('hidden')) {
+      this.queue.push(data);
+      return;
+    }
     const { player, card, type } = data;
     
     // Set card type styling
@@ -60,7 +67,7 @@ export class CardPopup {
     
     // Auto-hide after delay for AI players
     if (player.isAI()) {
-      setTimeout(() => this.hide(), 2000);
+      this.autoHideTimer = setTimeout(() => this.hide(), 2000);
     }
   }
 
@@ -69,7 +76,15 @@ export class CardPopup {
   }
 
   hide() {
+    clearTimeout(this.autoHideTimer);
+    if (this.popup.classList.contains('hidden')) return;
     this.popup.classList.add('hidden');
+
+    const next = this.queue.shift();
+    if (next) {
+      this.showCard(next);
+      return;
+    }
     eventBus.emit('card:acknowledged');
   }
 }

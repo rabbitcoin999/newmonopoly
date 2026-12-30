@@ -18,6 +18,7 @@ export class AuctionModal {
     this.currentBid = 0;
     this.aiTurnTimer = null;
     this.countdownTimer = null;
+    this.hideTimer = null;
     
     this.setupEventListeners();
   }
@@ -107,6 +108,7 @@ export class AuctionModal {
     this.currentBid = 0;
     this.isActive = true;
     this.clearTimers();
+    clearTimeout(this.hideTimer); // previous result may still be on screen
     this.bidderName?.classList.remove('your-turn');
     
     const space = BOARD_SPACES[data.position];
@@ -206,6 +208,11 @@ export class AuctionModal {
     this.isActive = false;
     this.clearTimers();
     this.bidderName?.classList.remove('your-turn');
+    // Nothing left to press once the auction is over
+    this.bidInput.parentElement.classList.add('hidden');
+    this.bidBtn.classList.add('hidden');
+    this.passBtn.classList.add('hidden');
+    this.aiStatus.classList.add('hidden');
     
     if (data.winner) {
       const tokenInfo = TOKENS[data.winner.token];
@@ -215,12 +222,12 @@ export class AuctionModal {
       this.bidderName.textContent = `${tokenInfo.emoji} ${data.winner.name} wins!`;
       this.bidderMoney.textContent = `Paid: ${formatMoney(data.winningBid)} for ${space.name}`;
       
-      setTimeout(() => this.hide(), 2000);
+      this.hideTimer = setTimeout(() => this.hide(), 2000);
     } else {
       this.bidderName.textContent = 'No bids placed';
       this.bidderMoney.textContent = 'Property returns to Bank';
       
-      setTimeout(() => this.hide(), 2000);
+      this.hideTimer = setTimeout(() => this.hide(), 2000);
     }
   }
 

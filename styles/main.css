@@ -5,19 +5,24 @@
   box-sizing: border-box;
 }
 
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 body {
   font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
   background: #1a1a2e;
   color: #fff;
-  overflow: hidden;
-  width: 100vw;
-  height: 100vh;
 }
 
 #app {
   width: 100%;
   height: 100%;
   position: relative;
+  overflow: hidden;
 }
 
 /* Screens */
@@ -102,8 +107,6 @@ body {
 
 .players-config {
   margin: 20px 0;
-  max-height: 300px;
-  overflow-y: auto;
 }
 
 .player-slot {
@@ -117,7 +120,8 @@ body {
 }
 
 .player-slot input {
-  flex: 1;
+  flex: 1 1 120px;
+  min-width: 0;
   padding: 10px;
   border: none;
   border-radius: 5px;
@@ -128,6 +132,10 @@ body {
 
 .player-slot input::placeholder {
   color: #888;
+}
+
+.player-slot select option {
+  color: #000;
 }
 
 .player-slot select {
@@ -141,8 +149,9 @@ body {
 }
 
 .player-slot .token-select {
-  font-size: 1.5rem;
-  padding: 5px 10px;
+  font-size: 1.1rem;
+  padding: 6px 8px;
+  max-width: 160px;
 }
 
 .start-btn {
@@ -183,9 +192,11 @@ body {
   top: 0;
   left: 0;
   right: 0;
-  padding: 20px;
+  padding: 12px;
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
   pointer-events: none;
 }
 
@@ -193,7 +204,7 @@ body {
   background: rgba(0, 0, 0, 0.7);
   backdrop-filter: blur(10px);
   border-radius: 10px;
-  padding: 15px 20px;
+  padding: 10px 16px;
   pointer-events: auto;
 }
 
@@ -219,6 +230,8 @@ body {
 }
 
 #turn-info {
+  position: relative;
+  z-index: 2;
   text-align: center;
 }
 
@@ -230,8 +243,17 @@ body {
 
 .dice-display {
   display: flex;
+  justify-content: center;
   gap: 10px;
-  font-size: 2.5rem;
+  font-size: 2.2rem;
+  line-height: 1.1;
+}
+
+.hud-tools {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .die {
@@ -252,13 +274,15 @@ body {
 }
 
 .players-list {
-  max-width: 200px;
+  min-width: 180px;
+  max-width: 240px;
 }
 
 .player-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   padding: 5px 0;
   border-bottom: 1px solid rgba(255,255,255,0.1);
 }
@@ -278,6 +302,10 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .player-row .money {
@@ -288,25 +316,28 @@ body {
 /* Action Panel */
 .action-panel {
   position: absolute;
-  bottom: 30px;
+  bottom: max(16px, env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   background: rgba(0, 0, 0, 0.8);
   backdrop-filter: blur(10px);
   border-radius: 15px;
-  padding: 20px 30px;
+  padding: 12px 20px;
   text-align: center;
+  white-space: nowrap;
+  max-width: calc(100vw - 16px);
 }
 
 .action-title {
-  font-size: 1.1rem;
-  margin-bottom: 15px;
+  font-size: 1rem;
+  margin-bottom: 8px;
   color: #aaa;
 }
 
 .action-buttons {
   display: flex;
-  gap: 15px;
+  justify-content: center;
+  gap: 12px;
 }
 
 .action-btn {
@@ -337,13 +368,12 @@ body {
   cursor: not-allowed;
 }
 
-/* Popups */
-.popup {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
+/* Popups & modals: always a centred overlay inside the viewport.
+   Anything taller than the screen is scaled down by ui/fitToViewport.js */
+.popup,
+.modal {
+  position: fixed;
+  inset: 0;
   background: rgba(0, 0, 0, 0.7);
   display: flex;
   justify-content: center;
@@ -351,16 +381,26 @@ body {
   z-index: 100;
 }
 
-.popup.hidden {
-  display: none;
-}
+/* Stacking order: cards sit above the buy popup they can lead to */
+.modal { z-index: 110; }
+#property-panel { z-index: 105; }
+#card-popup { z-index: 130; }
+#save-modal { z-index: 140; }
 
-.popup-content {
+.popup-content,
+.modal-content {
   background: #2a2a4a;
   border-radius: 15px;
-  padding: 0;
-  min-width: 300px;
   overflow: hidden;
+  min-width: min(300px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  flex-shrink: 0;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+}
+
+.modal-content {
+  padding: 20px;
+  text-align: center;
 }
 
 .property-card .color-bar {
@@ -368,14 +408,18 @@ body {
   background: #8b4513;
 }
 
+.property-card {
+  width: min(340px, calc(100vw - 16px));
+}
+
 .property-card h3 {
-  padding: 15px;
+  padding: 12px;
   text-align: center;
   font-size: 1.3rem;
 }
 
 .property-details {
-  padding: 0 20px 20px;
+  padding: 0 20px 14px;
   font-size: 0.95rem;
 }
 
@@ -389,7 +433,7 @@ body {
 .popup-actions {
   display: flex;
   gap: 10px;
-  padding: 20px;
+  padding: 14px 20px;
   background: rgba(0,0,0,0.2);
 }
 
@@ -399,26 +443,31 @@ body {
 
 /* Message Display */
 .message-display {
-  position: absolute;
-  top: 50%;
+  position: fixed;
+  bottom: 130px;
   left: 50%;
-  transform: translate(-50%, -50%);
+  transform: translateX(-50%);
   background: rgba(0, 0, 0, 0.9);
-  padding: 30px 50px;
-  border-radius: 15px;
-  font-size: 1.5rem;
+  padding: 12px 24px;
+  border-radius: 12px;
+  font-size: 1.1rem;
   text-align: center;
-  z-index: 50;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+  z-index: 160;
   animation: fadeIn 0.3s ease;
 }
 
-.message-display.hidden {
-  display: none;
+/* While a dialog is open, move the message out of the way of its buttons */
+body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
+  top: 8px;
+  bottom: auto;
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; transform: translate(-50%, -50%) scale(0.9); }
-  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+  to { opacity: 1; transform: translateX(-50%) scale(1); }
 }
 
 /* Utility */
@@ -440,22 +489,21 @@ body {
 
 /* Auction Modal */
 .auction-content {
-  min-width: 350px;
-  text-align: center;
+  width: min(380px, calc(100vw - 16px));
 }
 
 .auction-property {
   background: rgba(255, 255, 255, 0.1);
   border-radius: 10px;
-  padding: 15px;
-  margin: 15px 0;
+  padding: 12px;
+  margin: 12px 0;
   border: 2px solid rgba(255, 255, 255, 0.2);
 }
 
 .auction-property .color-bar {
   height: 15px;
   border-radius: 5px 5px 0 0;
-  margin: -15px -15px 10px -15px;
+  margin: -12px -12px 8px -12px;
 }
 
 .auction-property .property-name {
@@ -472,8 +520,8 @@ body {
 .auction-status {
   display: flex;
   justify-content: space-around;
-  margin: 20px 0;
-  padding: 15px;
+  margin: 12px 0;
+  padding: 10px;
   background: rgba(0, 0, 0, 0.3);
   border-radius: 10px;
 }
@@ -500,7 +548,7 @@ body {
 }
 
 .auction-bidder-info {
-  margin: 15px 0;
+  margin: 10px 0;
   padding: 10px;
   background: rgba(74, 105, 189, 0.2);
   border-radius: 8px;
@@ -529,7 +577,7 @@ body {
 }
 
 .auction-controls {
-  margin-top: 20px;
+  margin-top: 12px;
 }
 
 .bid-input-group {
@@ -573,8 +621,8 @@ body {
 }
 
 .auction-ai-status {
-  margin-top: 20px;
-  padding: 15px;
+  margin-top: 12px;
+  padding: 10px;
   background: rgba(255, 165, 0, 0.2);
   border-radius: 8px;
   animation: pulse 1.5s infinite;
@@ -587,11 +635,9 @@ body {
 
 /* Card Popup */
 .card-popup-content {
-  min-width: 320px;
-  text-align: center;
+  width: min(340px, calc(100vw - 16px));
+  padding: 0;
   border: 4px solid #ff6600;
-  border-radius: 15px;
-  overflow: hidden;
 }
 
 .card-type-label {
@@ -604,63 +650,67 @@ body {
 }
 
 .card-icon {
-  font-size: 4rem;
-  margin: 25px 0;
+  font-size: 3.2rem;
+  margin: 14px 0;
 }
 
 .card-text {
   font-size: 1.1rem;
-  line-height: 1.6;
-  padding: 0 20px 20px;
-  min-height: 60px;
+  line-height: 1.5;
+  padding: 0 20px 14px;
 }
 
 #card-ok-btn {
-  margin: 10px 0 20px;
+  margin: 0 0 16px;
+  min-width: 140px;
 }
 
 /* Property Management Panel */
 .property-management {
-  position: absolute;
-  right: 20px;
-  top: 50%;
-  transform: translateY(-50%);
-  background: rgba(0, 0, 0, 0.85);
-  backdrop-filter: blur(10px);
-  border-radius: 15px;
-  padding: 20px;
-  max-width: 280px;
-  max-height: 70vh;
-  overflow-y: auto;
+  width: min(940px, calc(100vw - 16px));
 }
 
 .property-management h3 {
-  margin: 0 0 15px 0;
+  margin: 0 0 12px 0;
   font-size: 1.1rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.2);
-  padding-bottom: 10px;
+  padding-bottom: 8px;
+}
+
+#property-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr));
+  gap: 8px;
+  align-items: start;
+  text-align: left;
+}
+
+#property-list > .no-properties {
+  grid-column: 1 / -1;
 }
 
 .property-item {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 8px 10px;
-  margin: 5px 0;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 8px;
+  margin: 4px 0;
   background: rgba(255, 255, 255, 0.05);
   border-radius: 8px;
   border-left: 4px solid #333;
 }
 
 .property-item .name {
-  font-size: 0.9rem;
-  flex: 1;
+  font-size: 0.82rem;
+  flex: 1 1 90px;
 }
 
 .property-item .houses {
   display: flex;
   gap: 2px;
-  margin: 0 10px;
+  font-size: 0.75rem;
 }
 
 .property-item .house-icon {
@@ -717,21 +767,22 @@ body {
 
 /* Trade Modal */
 .trade-content {
-  min-width: 600px;
-  max-width: 800px;
+  width: min(760px, calc(100vw - 16px));
 }
 
 .trade-panels {
   display: flex;
-  gap: 20px;
-  margin: 20px 0;
+  gap: 12px;
+  margin: 12px 0;
+  text-align: left;
 }
 
 .trade-panel {
   flex: 1;
+  min-width: 0;
   background: rgba(0, 0, 0, 0.3);
   border-radius: 10px;
-  padding: 15px;
+  padding: 10px;
 }
 
 .trade-panel h3 {
@@ -759,19 +810,21 @@ body {
 }
 
 .trade-properties {
-  max-height: 200px;
-  overflow-y: auto;
-  margin-bottom: 15px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(145px, 100%), 1fr));
+  gap: 4px;
+  margin-bottom: 10px;
 }
 
 .trade-property-item {
   display: flex;
   align-items: center;
-  padding: 8px;
-  margin: 5px 0;
+  gap: 4px;
+  padding: 5px 8px;
   background: rgba(255, 255, 255, 0.05);
   border-radius: 6px;
   position: relative;
+  cursor: pointer;
 }
 
 .trade-property-item .color-bar {
@@ -785,8 +838,8 @@ body {
 
 .trade-property-item .property-name {
   flex: 1;
-  margin-left: 10px;
-  font-size: 0.9rem;
+  margin-left: 4px;
+  font-size: 0.82rem;
 }
 
 .trade-property-item .property-checkbox {
@@ -811,8 +864,8 @@ body {
 .trade-jail-cards {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin: 10px 0;
+  gap: 8px;
+  margin: 6px 0;
 }
 
 .trade-money label,
@@ -824,7 +877,8 @@ body {
 .trade-money input,
 .trade-jail-cards input {
   width: 100px;
-  padding: 8px;
+  min-width: 0;
+  padding: 6px 8px;
   border: 1px solid rgba(255, 255, 255, 0.3);
   border-radius: 5px;
   background: rgba(0, 0, 0, 0.3);
@@ -843,7 +897,7 @@ body {
   display: flex;
   justify-content: center;
   gap: 15px;
-  margin-top: 20px;
+  margin-top: 12px;
 }
 
 /* Player Selection for Trade */
@@ -888,26 +942,25 @@ body {
 
 /* Jail Decision Modal */
 .jail-content {
-  min-width: 350px;
-  text-align: center;
+  width: min(380px, calc(100vw - 16px));
 }
 
 .jail-icon {
-  font-size: 4rem;
-  margin: 20px 0;
+  font-size: 3.2rem;
+  margin: 10px 0;
 }
 
 .jail-message {
   font-size: 1.1rem;
-  margin-bottom: 20px;
+  margin-bottom: 8px;
   color: #aaa;
 }
 
 .jail-options {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 20px;
+  gap: 8px;
+  margin-top: 14px;
 }
 
 .jail-options button {
@@ -1006,19 +1059,15 @@ body {
 
 /* Property Panel Enhancements */
 .property-management .panel-buttons {
-  margin-top: 20px;
+  margin-top: 14px;
   display: flex;
-  flex-direction: column;
+  justify-content: center;
   gap: 10px;
 }
 
 .property-management .panel-buttons button {
   padding: 10px 15px;
   font-size: 0.9rem;
-}
-
-.property-group {
-  margin-bottom: 15px;
 }
 
 .group-header {
@@ -1038,24 +1087,6 @@ body {
 .property-item .actions .unmortgage-btn {
   background: #4ade80;
   color: #000;
-}
-
-/* Scrollbar styling for panels */
-.property-management::-webkit-scrollbar,
-.trade-properties::-webkit-scrollbar {
-  width: 6px;
-}
-
-.property-management::-webkit-scrollbar-track,
-.trade-properties::-webkit-scrollbar-track {
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: 3px;
-}
-
-.property-management::-webkit-scrollbar-thumb,
-.trade-properties::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.3);
-  border-radius: 3px;
 }
 
 /* Toast notifications */
@@ -1099,36 +1130,22 @@ body {
   }
 }
 
-/* Responsive adjustments */
-@media (max-width: 768px) {
-  .trade-panels {
-    flex-direction: column;
-  }
-  
-  .trade-content {
-    min-width: auto;
-    max-width: 95vw;
-  }
-  
-  .property-management {
-    max-width: 240px;
-    right: 10px;
-  }
-}
-
 /* === Save / Load === */
 
 .save-game-btn {
-  position: absolute;
-  top: 8px;
-  right: 8px;
   background: rgba(255, 255, 255, 0.1);
   border: 1px solid rgba(255, 255, 255, 0.25);
   border-radius: 6px;
   font-size: 1.1rem;
   padding: 4px 8px;
+  color: #fff;
   cursor: pointer;
   transition: background 0.2s;
+}
+
+.save-game-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .save-game-btn:hover {
@@ -1138,8 +1155,8 @@ body {
 /* Sound settings popover */
 .sound-popover {
   position: absolute;
-  top: 44px;
-  right: 8px;
+  top: calc(100% + 6px);
+  right: 0;
   background: rgba(20, 20, 25, 0.95);
   border: 1px solid rgba(255, 255, 255, 0.25);
   border-radius: 8px;
@@ -1194,8 +1211,7 @@ body {
 }
 
 .save-modal-content {
-  width: 420px;
-  max-width: 90vw;
+  width: min(560px, calc(100vw - 16px));
 }
 
 .save-modal-header {
@@ -1226,10 +1242,8 @@ body {
 
 .save-slots {
   padding: 10px 20px;
-  max-height: 45vh;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -1329,4 +1343,144 @@ body {
 .action-btn.danger:hover:not(:disabled) {
   background: #b04a4a;
   color: #fff;
+}
+
+/* === Responsive === */
+
+/* Narrow screens (phones, portrait) */
+@media (max-width: 700px) {
+  #hud {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 8px;
+    gap: 6px;
+  }
+  .hud-panel { padding: 8px 10px; }
+  #current-player-info {
+    align-self: stretch;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+  .player-name { font-size: 1rem; }
+  .player-money { font-size: 1.2rem; }
+  .player-token { font-size: 1.5rem; }
+  .dice-display { font-size: 1.8rem; }
+  .players-list {
+    grid-column: 1 / -1;
+    max-width: none;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px 12px;
+    font-size: 0.85rem;
+  }
+  .player-row,
+  .player-row.current { border-bottom: none; margin: 0; padding: 2px 6px; }
+  .setup-container { padding: 18px 12px; width: calc(100% - 16px); }
+  .setup-container h1 { font-size: 1.8rem; }
+  .setup-container h2 { margin-bottom: 12px; }
+  .player-slot { gap: 6px; padding: 8px; }
+  .player-slot input,
+  .player-slot select { padding: 7px 4px; font-size: 0.85rem; }
+  .player-slot .token-select { font-size: 0.95rem; padding: 5px 2px; max-width: 92px; }
+  .trade-content { padding: 12px; }
+  .trade-panels { gap: 6px; }
+  .trade-panel { padding: 6px; }
+  .trade-money,
+  .trade-jail-cards { flex-direction: column; align-items: stretch; gap: 2px; }
+  .trade-money input,
+  .trade-jail-cards input { width: 100%; }
+}
+
+@media (max-width: 480px) {
+  .save-slots { grid-template-columns: minmax(0, 1fr); padding: 8px 12px; }
+  .save-slot { padding: 6px 10px; }
+  .property-management { padding: 10px; }
+  #property-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+}
+
+/* Wide but not tall: player slots side by side */
+@media (max-height: 760px) and (min-width: 700px) {
+  .setup-container { max-width: 800px; padding: 20px 24px; }
+  .setup-container h2 { margin-bottom: 12px; }
+  .player-count { margin-bottom: 12px; }
+  .players-config { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+  .player-slot { margin: 0; padding: 8px; gap: 6px; }
+  .player-slot .token-select { max-width: 120px; }
+}
+
+/* Short screens (phones in landscape, small laptop windows) */
+@media (max-height: 560px) {
+  #hud { padding: 6px; }
+  .hud-panel { padding: 6px 10px; }
+  .turn-number { font-size: 0.75rem; margin-bottom: 0; }
+  .dice-display { font-size: 1.5rem; }
+  .hud-tools { margin-top: 2px; }
+  .save-game-btn { font-size: 0.9rem; padding: 2px 6px; }
+  .player-name { font-size: 1rem; }
+  .player-money { font-size: 1.2rem; }
+  .players-list { font-size: 0.8rem; }
+  .player-row { padding-top: 1px; padding-bottom: 1px; }
+  .action-panel { bottom: 8px; padding: 6px 12px; }
+  .action-title { display: none; }
+  .action-btn { padding: 8px 18px; }
+  .message-display { bottom: 64px; font-size: 0.95rem; }
+
+  .setup-container { padding: 10px 20px; max-width: 800px; }
+  .setup-container h1 { font-size: 1.4rem; margin-bottom: 4px; }
+  .setup-container h2 { display: none; }
+  .player-count { display: flex; justify-content: center; align-items: center; gap: 12px; margin-bottom: 8px; }
+  .player-count label { margin: 0; }
+  .count-buttons button { width: 36px; height: 36px; font-size: 1rem; }
+  .players-config { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 8px 0; }
+  .player-slot { margin: 0; padding: 6px; gap: 6px; }
+  .player-slot input,
+  .player-slot select { padding: 5px 4px; font-size: 0.85rem; }
+  .player-slot .token-select { font-size: 0.95rem; max-width: 112px; }
+  .player-slot input { flex-basis: 60px; }
+  .start-btn { margin-top: 0; padding: 8px 36px; font-size: 1rem; }
+  .continue-btn { margin-top: 6px; padding: 6px; }
+
+  /* Buy popup: details in two columns */
+  .property-card { width: min(460px, calc(100vw - 16px)); }
+  .property-card .color-bar { height: 18px; }
+  .property-card h3 { padding: 8px; font-size: 1.1rem; }
+  .property-details { display: grid; grid-template-columns: 1fr 1fr; column-gap: 20px; padding: 0 16px 8px; font-size: 0.85rem; }
+  .popup-actions { padding: 8px 16px; }
+
+  /* Auction: property and status on the left, bidding on the right */
+  .auction-content {
+    width: min(640px, calc(100vw - 16px));
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 14px;
+    align-content: start;
+    padding: 12px 16px;
+  }
+  .auction-content h2 { grid-column: 1 / -1; font-size: 1.1rem; }
+  .auction-property { grid-column: 1; margin: 8px 0 0; }
+  .auction-status { grid-column: 1; margin: 8px 0 0; }
+  .auction-bidder-info { grid-column: 2; grid-row: 2; margin: 8px 0 0; }
+  .auction-controls { grid-column: 2; grid-row: 3; margin-top: 8px; align-self: center; }
+  .auction-ai-status { grid-column: 2; grid-row: 3; align-self: end; margin-top: 8px; }
+
+  .jail-content { width: min(480px, calc(100vw - 16px)); padding: 12px 16px; }
+  .jail-icon { display: none; }
+  .jail-options { margin-top: 8px; gap: 6px; }
+  .jail-options button { padding: 8px 12px; }
+
+  .card-type-label { padding: 6px; font-size: 1rem; }
+  .card-popup-content { width: min(420px, calc(100vw - 16px)); }
+  .card-icon { font-size: 2.2rem; margin: 6px 0; }
+  .card-text { padding-bottom: 8px; font-size: 1rem; }
+  #card-ok-btn { margin-bottom: 10px; }
+
+  .property-management { padding: 10px 14px; }
+  .property-management .panel-buttons { margin-top: 8px; }
+
+  .save-modal-header { padding: 8px 16px 0; }
+  .save-slot { padding: 6px 10px; }
+  .save-slot-label,
+  .save-slot-meta { margin: 0; }
 }

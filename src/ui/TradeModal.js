@@ -184,7 +184,8 @@ export class TradeModal {
     
     player.properties.forEach(pos => {
       const space = BOARD_SPACES[pos];
-      const item = document.createElement('div');
+      // A label, so tapping anywhere on the row ticks the checkbox
+      const item = document.createElement('label');
       item.className = 'trade-property-item';
       item.dataset.position = pos;
       
