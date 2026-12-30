@@ -880,12 +880,13 @@ export class GameState {
 
   // Declare bankruptcy
   declareBankruptcy(player, creditor = null) {
+    const remainingCash = player.money;
     player.goBankrupt();
     
     if (creditor) {
       // Transfer all properties to creditor
       this.propertyManager.transferProperties(player.id, creditor.id);
-      creditor.addMoney(player.money);
+      creditor.addMoney(remainingCash);
       
       // Transfer any jail free cards
       while (player.getOutOfJailCards > 0) {
@@ -896,8 +897,6 @@ export class GameState {
       // Bank takes everything - return to bank
       this.propertyManager.transferProperties(player.id, null);
     }
-    
-    player.money = 0;
     
     eventBus.emit('player:bankrupt', { player, creditor });
     
