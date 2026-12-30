@@ -61,9 +61,10 @@ export class DebtModal {
 
     this.message.textContent = `${player.name} owes ${formatMoney(debt.amount)} to ${creditorName}`;
 
-    // Show what selling everything would raise
-    const netWorth = this.gameState.calculateNetWorth(player);
-    const canRaise = this.gameState.canPlayerAfford(player, debt.amount);
+    // Guard: gameState may not be ready in rare edge cases
+    const gs = this.gameState;
+    const netWorth = gs ? gs.calculateNetWorth(player) : player.money;
+    const canRaise = gs ? gs.canPlayerAfford(player, debt.amount) : false;
 
     this.details.innerHTML = `
       <div class="debt-row"><span>Cash on hand</span><span>${formatMoney(player.money)}</span></div>
@@ -90,25 +91,27 @@ export class DebtModal {
 
   onPay() {
     if (!this.debt) return;
+    const gs = this.gameState;
+    if (!gs) return;
     const player = this.debt.player;
     const target = this.debt.amount;
 
     // Sell houses / mortgage properties until we can cover the debt
-    this.gameState.liquidateAssets(player, target);
+    gs.liquidateAssets(player, target);
 
     if (player.money >= target) {
       this.hide();
-      this.gameState.resolveDebt();
-      // debt:resolved is emitted by GameState
+      gs.resolveDebt();
     }
   }
 
   onBankrupt() {
     if (!this.debt) return;
+    const gs = this.gameState;
+    if (!gs) return;
     const player = this.debt.player;
     const creditor = this.debt.creditor;
     this.hide();
-    this.gameState.resolveDebtBankruptcy();
-    // debt:resolved (with bankrupt:true) is emitted by GameState
+    gs.resolveDebtBankruptcy();
   }
 }

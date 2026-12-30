@@ -701,9 +701,11 @@ export class GameController {
   }
 
   // Property management (GameState returns true/false)
-  onDebtResolved() {
+  onDebtResolved(data) {
     if (!this.gameState || this.gameState.phase === GAME_PHASES.GAME_OVER) return;
     const player = this.gameState.getCurrentPlayer();
+    // If the debtor went bankrupt, they're no longer the current player
+    // after endTurn skips them. Just ensure the turn advances.
     if (player.isAI()) {
       this.scheduleAIEndTurn();
     } else {
