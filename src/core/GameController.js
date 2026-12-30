@@ -179,6 +179,9 @@ export class GameController {
   startGame(playerConfigs) {
     this.buildGameWorld();
     
+    // Hide setup screen
+    this.setupScreen.hide();
+    
     // Initialize game state
     this.gameState = new GameState();
     
