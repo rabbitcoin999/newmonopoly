@@ -819,10 +819,13 @@ export class GameController {
         });
 
         setTimeout(() => {
+          // The trade may have been cancelled or replaced while waiting -
+          // never apply a stale decision
+          if (this.tradeManager.currentTrade !== trade) return;
           if (decision.accept) {
-            this.acceptTrade();
+            this.acceptTrade(true);
           } else {
-            this.rejectTrade();
+            this.rejectTrade(true);
             this.hud.showMessage(`${toPlayer.name} rejected the trade`);
           }
         }, 1500);
@@ -835,7 +838,12 @@ export class GameController {
     this.tradeManager.cancelTrade();
   }
 
-  acceptTrade() {
+  acceptTrade(decidedByAI = false) {
+    // Only the RESPONDER may accept. A human clicking Accept on their own
+    // offer must never override the AI's pending decision.
+    const trade = this.tradeManager.currentTrade;
+    if (!decidedByAI && trade && trade.toPlayer.isAI()) return;
+
     const result = this.tradeManager.acceptTrade();
     if (result.success) {
       this.hud.showMessage('Trade completed!');
@@ -844,9 +852,14 @@ export class GameController {
     }
   }
 
-  rejectTrade() {
-    this.tradeManager.rejectTrade();
-    this.hud.showMessage('Trade rejected');
+  rejectTrade(decidedByAI = false) {
+    const trade = this.tradeManager.currentTrade;
+    if (!decidedByAI && trade && trade.toPlayer.isAI()) return;
+
+    const result = this.tradeManager.rejectTrade();
+    if (result.success && !decidedByAI) {
+      this.hud.showMessage('Trade rejected');
+    }
   }
 
   // Check for game over

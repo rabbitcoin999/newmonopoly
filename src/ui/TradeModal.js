@@ -57,11 +57,13 @@ export class TradeModal {
           <button id="trade-submit-btn" class="action-btn primary">Submit Offer</button>
           <button id="trade-cancel-btn" class="action-btn">Cancel</button>
         </div>
-        
+
         <div class="trade-review-buttons hidden" id="trade-review-buttons">
           <button id="trade-accept-btn" class="action-btn primary">Accept</button>
           <button id="trade-reject-btn" class="action-btn">Reject</button>
         </div>
+
+        <p class="trade-ai-waiting hidden" id="trade-ai-waiting"></p>
       </div>
     `;
     
@@ -78,6 +80,7 @@ export class TradeModal {
     this.requestJail = document.getElementById('trade-request-jail');
     this.createButtons = document.getElementById('trade-buttons');
     this.reviewButtons = document.getElementById('trade-review-buttons');
+    this.aiWaiting = document.getElementById('trade-ai-waiting');
     this.submitBtn = document.getElementById('trade-submit-btn');
     this.cancelBtn = document.getElementById('trade-cancel-btn');
     this.acceptBtn = document.getElementById('trade-accept-btn');
@@ -114,6 +117,18 @@ export class TradeModal {
     this.trade = data.trade;
     this.mode = 'review';
     this.renderReviewMode();
+
+    // The Accept/Reject buttons belong to the RESPONDER only. When the
+    // offer was sent to an AI, the AI decides (the modal closes via
+    // trade:accepted / trade:rejected) - the offerer must not be able to
+    // force the trade through.
+    const responderIsAI = this.trade.toPlayer.isAI();
+    this.reviewButtons.classList.toggle('hidden', responderIsAI);
+    this.aiWaiting.classList.toggle('hidden', !responderIsAI);
+    if (responderIsAI) {
+      this.aiWaiting.textContent = `🤔 ${this.trade.toPlayer.name} is considering the offer...`;
+    }
+
     this.show();
   }
 
@@ -173,10 +188,12 @@ export class TradeModal {
     this.requestMoney.disabled = true;
     this.offerJail.disabled = true;
     this.requestJail.disabled = true;
-    
-    // Show review buttons
+
+    // Hide create buttons; review buttons are toggled by onTradeSubmitted
+    // (they are only shown when the responder is human)
     this.createButtons.classList.add('hidden');
-    this.reviewButtons.classList.remove('hidden');
+    this.reviewButtons.classList.add('hidden');
+    this.aiWaiting.classList.add('hidden');
   }
 
   renderOfferableProperties(player, container, type) {

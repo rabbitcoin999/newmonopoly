@@ -1037,6 +1037,13 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   color: #fff;
 }
 
+/* Trade: AI is deciding (no Accept/Reject for the offerer) */
+.trade-ai-waiting {
+  margin: 10px 0 0;
+  font-size: 0.95rem;
+  color: #fbbf24;
+}
+
 /* Manual debt asset management (grouped, paginated by color) */
 .debt-assets {
   margin-top: 10px;
