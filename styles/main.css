@@ -72,7 +72,7 @@ body {
   margin-bottom: 30px;
 }
 
-.player-count label {
+.player-count-label {
   display: block;
   margin-bottom: 10px;
   font-size: 1rem;
@@ -1632,7 +1632,7 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   .setup-container h1 { font-size: 1.4rem; margin-bottom: 4px; }
   .setup-container h2 { display: none; }
   .player-count { display: flex; justify-content: center; align-items: center; gap: 12px; margin-bottom: 8px; }
-  .player-count label { margin: 0; }
+  .player-count-label { margin: 0; }
   .count-buttons button { width: 36px; height: 36px; font-size: 1rem; }
   .players-config { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 8px 0; }
   .player-slot { margin: 0; padding: 6px; gap: 6px; }
