@@ -1,0 +1,842 @@
+// Core Game State Management
+
+import { Player } from './Player.js';
+import { Dice } from './Dice.js';
+import { PropertyManager } from './Property.js';
+import { CardDeck, CARD_TYPES } from './Cards.js';
+import { Auction } from './Auction.js';
+import { BOARD_SPACES, SPACE_TYPES } from './Board.js';
+import { GAME_PHASES, TURN_PHASES, GO_SALARY, JAIL_POSITION, GO_TO_JAIL_POSITION, INCOME_TAX, LUXURY_TAX, JAIL_BAIL } from '../utils/Constants.js';
+import eventBus from '../utils/EventBus.js';
+
+export class GameState {
+  constructor() {
+    this.phase = GAME_PHASES.SETUP;
+    this.turnPhase = TURN_PHASES.PRE_ROLL;
+    this.players = [];
+    this.currentPlayerIndex = 0;
+    this.turnNumber = 1;
+    this.dice = new Dice();
+    this.propertyManager = new PropertyManager();
+    this.cardDeck = new CardDeck();
+    this.auction = new Auction();
+    this.doublesCount = 0;
+    this.lastDiceRoll = null;
+    this.winner = null;
+    this.pendingCard = null; // Card being executed
+    this.pendingCardRent = null; // Special rent modifier from card
+  }
+
+  // Initialize game with player configs
+  initGame(playerConfigs) {
+    this.players = playerConfigs.map((config, index) => {
+      return new Player(index, config.name, config.token, config.type);
+    });
+    
+    this.phase = GAME_PHASES.PLAYING;
+    this.turnPhase = TURN_PHASES.PRE_ROLL;
+    this.currentPlayerIndex = 0;
+    this.turnNumber = 1;
+    this.doublesCount = 0;
+    
+    eventBus.emit('game:started', { 
+      players: this.players,
+      gameState: this 
+    });
+    eventBus.emit('turn:started', { player: this.getCurrentPlayer(), turnNumber: this.turnNumber });
+  }
+
+  // Get current player
+  getCurrentPlayer() {
+    return this.players[this.currentPlayerIndex];
+  }
+
+  // Get active players (not bankrupt)
+  getActivePlayers() {
+    return this.players.filter(p => !p.isBankrupt);
+  }
+
+  // Roll dice and move player
+  rollDice() {
+    if (this.turnPhase !== TURN_PHASES.PRE_ROLL) {
+      console.warn('Cannot roll dice in current phase:', this.turnPhase);
+      return null;
+    }
+
+    const player = this.getCurrentPlayer();
+    
+    // If in jail, handle jail roll
+    if (player.inJail) {
+      return this.handleJailRoll();
+    }
+
+    this.turnPhase = TURN_PHASES.ROLLING;
+    const roll = this.dice.roll();
+    this.lastDiceRoll = roll;
+
+    eventBus.emit('dice:rolled', { player, roll });
+
+    if (roll.isDoubles) {
+      this.doublesCount++;
+      
+      // Three doubles = go to jail
+      if (this.doublesCount >= 3) {
+        eventBus.emit('player:threeDoubles', { player });
+        this.sendToJail(player);
+        return roll;
+      }
+    }
+
+    // Move player
+    this.movePlayer(player, roll.total);
+    
+    return roll;
+  }
+
+  // Handle rolling while in jail
+  handleJailRoll() {
+    const player = this.getCurrentPlayer();
+    const roll = this.dice.roll();
+    this.lastDiceRoll = roll;
+
+    eventBus.emit('dice:rolled', { player, roll, inJail: true });
+
+    if (roll.isDoubles) {
+      // Rolled doubles - get out of jail free!
+      player.leaveJail();
+      eventBus.emit('player:leftJail', { player, method: 'doubles' });
+      this.movePlayer(player, roll.total);
+    } else {
+      player.incrementJailTurns();
+      
+      if (player.jailTurns >= 3) {
+        // Must pay and leave after 3 turns
+        player.removeMoney(JAIL_BAIL);
+        player.leaveJail();
+        eventBus.emit('player:leftJail', { player, method: 'forced' });
+        this.movePlayer(player, roll.total);
+      } else {
+        // Still in jail
+        eventBus.emit('player:stayInJail', { player, turnsRemaining: 3 - player.jailTurns });
+        this.turnPhase = TURN_PHASES.POST_ROLL;
+      }
+    }
+
+    return roll;
+  }
+
+  // Pay bail to leave jail
+  payJailBail() {
+    const player = this.getCurrentPlayer();
+    
+    if (!player.inJail) return false;
+    if (!player.canAfford(JAIL_BAIL)) return false;
+
+    player.removeMoney(JAIL_BAIL);
+    player.leaveJail();
+    
+    eventBus.emit('player:leftJail', { player, method: 'paid' });
+    eventBus.emit('player:moneyChanged', { player, amount: -JAIL_BAIL, reason: 'Jail Bail' });
+    
+    return true;
+  }
+
+  // Use get out of jail free card
+  useJailCard() {
+    const player = this.getCurrentPlayer();
+    
+    if (!player.inJail) return false;
+    if (player.getOutOfJailCards <= 0) return false;
+
+    player.useGetOutOfJailCard();
+    eventBus.emit('player:leftJail', { player, method: 'card' });
+    
+    return true;
+  }
+
+  // Move player forward
+  movePlayer(player, spaces) {
+    this.turnPhase = TURN_PHASES.MOVING;
+    
+    const oldPosition = player.position;
+    const passedGo = player.moveForward(spaces);
+    
+    // Collect $200 for passing GO
+    if (passedGo) {
+      player.addMoney(GO_SALARY);
+      eventBus.emit('player:passedGo', { player });
+      eventBus.emit('player:moneyChanged', { player, amount: GO_SALARY, reason: 'Passed GO' });
+    }
+
+    eventBus.emit('player:moved', { 
+      player, 
+      from: oldPosition, 
+      to: player.position,
+      spaces 
+    });
+
+    // Handle landing
+    this.handleLanding(player);
+  }
+
+  // Send player directly to jail
+  sendToJail(player) {
+    player.goToJail();
+    this.doublesCount = 0;
+    this.turnPhase = TURN_PHASES.POST_ROLL;
+    
+    eventBus.emit('player:sentToJail', { player });
+  }
+
+  // Handle landing on a space
+  handleLanding(player) {
+    this.turnPhase = TURN_PHASES.LANDED;
+    
+    const space = BOARD_SPACES[player.position];
+    
+    eventBus.emit('player:landed', { player, space });
+
+    switch (space.type) {
+      case SPACE_TYPES.GO:
+        // Already handled passing GO
+        this.turnPhase = TURN_PHASES.POST_ROLL;
+        break;
+
+      case SPACE_TYPES.PROPERTY:
+      case SPACE_TYPES.RAILROAD:
+      case SPACE_TYPES.UTILITY:
+        this.handlePropertyLanding(player, space);
+        break;
+
+      case SPACE_TYPES.TAX:
+        this.handleTax(player, space);
+        break;
+
+      case SPACE_TYPES.CHANCE:
+        this.handleChance(player);
+        break;
+
+      case SPACE_TYPES.COMMUNITY_CHEST:
+        this.handleCommunityChest(player);
+        break;
+
+      case SPACE_TYPES.GO_TO_JAIL:
+        this.sendToJail(player);
+        break;
+
+      case SPACE_TYPES.JAIL:
+        // Just visiting
+        this.turnPhase = TURN_PHASES.POST_ROLL;
+        break;
+
+      case SPACE_TYPES.FREE_PARKING:
+        // Official rules: nothing happens
+        this.turnPhase = TURN_PHASES.POST_ROLL;
+        break;
+
+      default:
+        this.turnPhase = TURN_PHASES.POST_ROLL;
+    }
+  }
+
+  // Handle landing on property
+  handlePropertyLanding(player, space) {
+    const propertyData = this.propertyManager.getProperty(space.position);
+    
+    // Note: owner === null/undefined means unowned; owner === 0 is valid (Player 1)
+    if (propertyData.owner == null) {
+      // Unowned - offer to buy or auction
+      this.turnPhase = TURN_PHASES.ACTION;
+      eventBus.emit('property:unowned', { player, space, price: space.price });
+    } else if (propertyData.owner !== player.id) {
+      // Owned by another player - pay rent
+      if (!propertyData.mortgaged) {
+        const rent = this.propertyManager.calculateRent(
+          space.position, 
+          this.lastDiceRoll?.total || 0
+        );
+        this.payRent(player, propertyData.owner, rent, space);
+      }
+      this.turnPhase = TURN_PHASES.POST_ROLL;
+    } else {
+      // Own property - nothing to do
+      this.turnPhase = TURN_PHASES.POST_ROLL;
+    }
+  }
+
+  // Pay rent to another player
+  payRent(payer, ownerId, amount, space) {
+    const owner = this.players[ownerId];
+    
+    if (payer.canAfford(amount)) {
+      payer.removeMoney(amount);
+      owner.addMoney(amount);
+      
+      eventBus.emit('rent:paid', { payer, owner, amount, space });
+      eventBus.emit('player:moneyChanged', { player: payer, amount: -amount, reason: `Rent to ${owner.name}` });
+      eventBus.emit('player:moneyChanged', { player: owner, amount: amount, reason: `Rent from ${payer.name}` });
+    } else {
+      // Cannot afford - bankruptcy logic will be in Phase 3
+      eventBus.emit('player:cannotAfford', { player: payer, amount, creditor: owner });
+      // For now, just take what they have
+      const paid = payer.money;
+      payer.removeMoney(paid);
+      owner.addMoney(paid);
+    }
+  }
+
+  // Buy property
+  buyProperty(position) {
+    const player = this.getCurrentPlayer();
+    const space = BOARD_SPACES[position];
+    
+    if (!space.price) return false;
+    if (!player.canAfford(space.price)) return false;
+    if (this.propertyManager.isOwned(position)) return false;
+
+    player.removeMoney(space.price);
+    player.addProperty(position);
+    this.propertyManager.setOwner(position, player.id);
+
+    eventBus.emit('property:bought', { player, space });
+    eventBus.emit('player:moneyChanged', { player, amount: -space.price, reason: `Bought ${space.name}` });
+
+    this.turnPhase = TURN_PHASES.POST_ROLL;
+    return true;
+  }
+
+  // Decline to buy (triggers auction)
+  declineToBuy() {
+    const player = this.getCurrentPlayer();
+    const position = player.position;
+    
+    eventBus.emit('property:declined', { player });
+    
+    // Start auction
+    this.startAuction(position);
+  }
+
+  // Start an auction for a property
+  startAuction(position) {
+    this.turnPhase = TURN_PHASES.AUCTION;
+    const firstBidder = this.auction.start(position, this.getActivePlayers());
+    
+    eventBus.emit('auction:turn', { 
+      player: firstBidder, 
+      currentBid: 0,
+      position 
+    });
+  }
+
+  // Handle auction bid
+  handleAuctionBid(playerId, amount) {
+    const player = this.players.find(p => p.id === playerId);
+    if (!player) return { success: false };
+    
+    const result = this.auction.placeBid(player, amount);
+    
+    if (result.success && result.auctionEnded) {
+      this.endAuction();
+    } else if (result.success && result.nextBidder) {
+      eventBus.emit('auction:turn', { 
+        player: result.nextBidder, 
+        currentBid: this.auction.currentBid,
+        position: this.auction.propertyPosition
+      });
+    }
+    
+    return result;
+  }
+
+  // Handle auction pass
+  handleAuctionPass(playerId) {
+    const player = this.players.find(p => p.id === playerId);
+    if (!player) return { success: false };
+    
+    const result = this.auction.pass(player);
+    
+    if (result.success && result.auctionEnded) {
+      this.endAuction();
+    } else if (result.success && result.nextBidder) {
+      eventBus.emit('auction:turn', { 
+        player: result.nextBidder, 
+        currentBid: this.auction.currentBid,
+        position: this.auction.propertyPosition
+      });
+    }
+    
+    return result;
+  }
+
+  // End the auction and process result
+  endAuction() {
+    const result = this.auction.end();
+    
+    if (result.winner && result.winningBid > 0) {
+      // Winner pays and receives property
+      result.winner.removeMoney(result.winningBid);
+      result.winner.addProperty(result.propertyPosition);
+      this.propertyManager.setOwner(result.propertyPosition, result.winner.id);
+      
+      const space = BOARD_SPACES[result.propertyPosition];
+      eventBus.emit('property:bought', { player: result.winner, space, viaAuction: true, price: result.winningBid });
+      eventBus.emit('player:moneyChanged', { player: result.winner, amount: -result.winningBid, reason: `Won auction for ${space.name}` });
+    }
+    
+    this.turnPhase = TURN_PHASES.POST_ROLL;
+  }
+
+  // Handle tax
+  handleTax(player, space) {
+    const amount = space.amount;
+    player.removeMoney(amount);
+    
+    eventBus.emit('tax:paid', { player, amount, space });
+    eventBus.emit('player:moneyChanged', { player, amount: -amount, reason: space.name });
+    
+    this.turnPhase = TURN_PHASES.POST_ROLL;
+  }
+
+  // Handle Chance card
+  handleChance(player) {
+    const card = this.cardDeck.drawChance();
+    this.pendingCard = card;
+    
+    eventBus.emit('card:drawn', { player, card, type: 'chance' });
+    
+    this.executeCard(player, card, 'chance');
+  }
+
+  // Handle Community Chest card
+  handleCommunityChest(player) {
+    const card = this.cardDeck.drawCommunityChest();
+    this.pendingCard = card;
+    
+    eventBus.emit('card:drawn', { player, card, type: 'communityChest' });
+    
+    this.executeCard(player, card, 'communityChest');
+  }
+
+  // Execute a card's action
+  executeCard(player, card, deckType) {
+    switch (card.type) {
+      case CARD_TYPES.MONEY:
+        this.executeMoneyCard(player, card);
+        break;
+        
+      case CARD_TYPES.MOVE:
+        this.executeMoveCard(player, card);
+        return; // Don't set POST_ROLL yet - handleLanding will
+        
+      case CARD_TYPES.MOVE_RELATIVE:
+        this.executeMoveRelativeCard(player, card);
+        return;
+        
+      case CARD_TYPES.JAIL:
+        this.sendToJail(player);
+        return;
+        
+      case CARD_TYPES.JAIL_FREE:
+        player.addGetOutOfJailCard();
+        if (deckType === 'chance') {
+          this.cardDeck.holdChanceJailCard();
+        } else {
+          this.cardDeck.holdCommunityChestJailCard();
+        }
+        break;
+        
+      case CARD_TYPES.REPAIRS:
+        this.executeRepairsCard(player, card);
+        break;
+        
+      case CARD_TYPES.COLLECT_ALL:
+        this.executeCollectAllCard(player, card);
+        break;
+        
+      case CARD_TYPES.PAY_ALL:
+        this.executePayAllCard(player, card);
+        break;
+    }
+    
+    this.pendingCard = null;
+    this.turnPhase = TURN_PHASES.POST_ROLL;
+  }
+
+  // Execute money gain/loss card
+  executeMoneyCard(player, card) {
+    if (card.amount > 0) {
+      player.addMoney(card.amount);
+    } else {
+      player.removeMoney(Math.abs(card.amount));
+    }
+    eventBus.emit('player:moneyChanged', { player, amount: card.amount, reason: 'Card' });
+  }
+
+  // Execute move to specific space card
+  executeMoveCard(player, card) {
+    let destination = card.destination;
+    
+    // Handle special destinations
+    if (destination === 'nearestUtility') {
+      destination = this.findNearestUtility(player.position);
+      this.pendingCardRent = card.special; // utility10x
+    } else if (destination === 'nearestRailroad') {
+      destination = this.findNearestRailroad(player.position);
+      this.pendingCardRent = card.special; // railroad2x
+    }
+    
+    const oldPosition = player.position;
+    const passedGo = this.moveToPosition(player, destination);
+    
+    if (passedGo && destination !== 0) {
+      player.addMoney(GO_SALARY);
+      eventBus.emit('player:passedGo', { player });
+    }
+    
+    eventBus.emit('player:moved', { 
+      player, 
+      from: oldPosition, 
+      to: player.position,
+      spaces: (destination - oldPosition + 40) % 40
+    });
+    
+    this.handleLanding(player);
+  }
+
+  // Execute relative move card (go back X spaces)
+  executeMoveRelativeCard(player, card) {
+    const oldPosition = player.position;
+    const newPosition = (player.position + card.spaces + 40) % 40;
+    player.position = newPosition;
+    
+    eventBus.emit('player:moved', { 
+      player, 
+      from: oldPosition, 
+      to: player.position,
+      spaces: card.spaces
+    });
+    
+    this.handleLanding(player);
+  }
+
+  // Execute repairs card (pay per house/hotel)
+  executeRepairsCard(player, card) {
+    const properties = this.propertyManager.getPlayerProperties(player.id);
+    let totalCost = 0;
+    
+    properties.forEach(prop => {
+      if (prop.houses === 5) {
+        totalCost += card.hotelAmount;
+      } else if (prop.houses > 0) {
+        totalCost += card.houseAmount * prop.houses;
+      }
+    });
+    
+    if (totalCost > 0) {
+      player.removeMoney(totalCost);
+      eventBus.emit('player:moneyChanged', { player, amount: -totalCost, reason: 'Repairs' });
+    }
+  }
+
+  // Execute collect from all players card
+  executeCollectAllCard(player, card) {
+    const otherPlayers = this.players.filter(p => p.id !== player.id && !p.isBankrupt);
+    let totalCollected = 0;
+    
+    otherPlayers.forEach(other => {
+      const amount = Math.min(card.amount, other.money);
+      other.removeMoney(amount);
+      totalCollected += amount;
+    });
+    
+    player.addMoney(totalCollected);
+    eventBus.emit('player:moneyChanged', { player, amount: totalCollected, reason: 'Collected from players' });
+  }
+
+  // Execute pay all players card
+  executePayAllCard(player, card) {
+    const otherPlayers = this.players.filter(p => p.id !== player.id && !p.isBankrupt);
+    const totalCost = card.amount * otherPlayers.length;
+    
+    player.removeMoney(totalCost);
+    
+    otherPlayers.forEach(other => {
+      other.addMoney(card.amount);
+    });
+    
+    eventBus.emit('player:moneyChanged', { player, amount: -totalCost, reason: 'Paid to players' });
+  }
+
+  // Find nearest utility from position
+  findNearestUtility(position) {
+    const utilities = [12, 28]; // Electric Company, Water Works
+    
+    for (let i = 1; i <= 40; i++) {
+      const checkPos = (position + i) % 40;
+      if (utilities.includes(checkPos)) {
+        return checkPos;
+      }
+    }
+    return utilities[0];
+  }
+
+  // Find nearest railroad from position
+  findNearestRailroad(position) {
+    const railroads = [5, 15, 25, 35];
+    
+    for (let i = 1; i <= 40; i++) {
+      const checkPos = (position + i) % 40;
+      if (railroads.includes(checkPos)) {
+        return checkPos;
+      }
+    }
+    return railroads[0];
+  }
+
+  // Move player to specific position (not forward by spaces)
+  moveToPosition(player, position) {
+    const passedGo = position < player.position && position !== 0;
+    player.position = position;
+    return passedGo;
+  }
+
+  // End current player's turn
+  endTurn() {
+    if (this.turnPhase !== TURN_PHASES.POST_ROLL) {
+      // If rolled doubles and not in jail, can roll again
+      if (this.lastDiceRoll?.isDoubles && !this.getCurrentPlayer().inJail) {
+        this.turnPhase = TURN_PHASES.PRE_ROLL;
+        eventBus.emit('turn:extraRoll', { player: this.getCurrentPlayer() });
+        return;
+      }
+    }
+
+    const previousPlayer = this.getCurrentPlayer();
+    
+    // Reset doubles count
+    this.doublesCount = 0;
+    
+    // Move to next player
+    do {
+      this.currentPlayerIndex = (this.currentPlayerIndex + 1) % this.players.length;
+      
+      // Check if back to first player = new turn number
+      if (this.currentPlayerIndex === 0) {
+        this.turnNumber++;
+      }
+    } while (this.getCurrentPlayer().isBankrupt);
+
+    this.turnPhase = TURN_PHASES.PRE_ROLL;
+
+    eventBus.emit('turn:ended', { player: previousPlayer });
+    eventBus.emit('turn:started', { player: this.getCurrentPlayer(), turnNumber: this.turnNumber });
+
+    // Check win condition
+    this.checkWinCondition();
+  }
+
+  // Check if game is over
+  checkWinCondition() {
+    const activePlayers = this.getActivePlayers();
+    
+    if (activePlayers.length === 1) {
+      this.winner = activePlayers[0];
+      this.phase = GAME_PHASES.GAME_OVER;
+      eventBus.emit('game:over', { winner: this.winner });
+    }
+  }
+
+  // === BUILDING SYSTEM ===
+
+  // Buy a house on a property
+  buyHouse(position) {
+    const player = this.getCurrentPlayer();
+    const space = BOARD_SPACES[position];
+    
+    if (!space || space.type !== SPACE_TYPES.PROPERTY) return false;
+    if (this.propertyManager.getOwner(position) !== player.id) return false;
+    if (!this.propertyManager.ownsColorGroup(player.id, space.colorGroup)) return false;
+    if (this.propertyManager.isMortgaged(position)) return false;
+    if (!player.canAfford(space.houseCost)) return false;
+    
+    if (this.propertyManager.addHouse(position)) {
+      player.removeMoney(space.houseCost);
+      
+      const houses = this.propertyManager.getHouses(position);
+      eventBus.emit('house:built', { player, space, houses, isHotel: houses === 5 });
+      eventBus.emit('player:moneyChanged', { player, amount: -space.houseCost, reason: `Built on ${space.name}` });
+      
+      return true;
+    }
+    return false;
+  }
+
+  // Sell a house from a property
+  sellHouse(position) {
+    const player = this.getCurrentPlayer();
+    const space = BOARD_SPACES[position];
+    
+    if (!space || space.type !== SPACE_TYPES.PROPERTY) return false;
+    if (this.propertyManager.getOwner(position) !== player.id) return false;
+    
+    const housesBefore = this.propertyManager.getHouses(position);
+    
+    if (this.propertyManager.removeHouse(position)) {
+      const sellValue = Math.floor(space.houseCost / 2);
+      player.addMoney(sellValue);
+      
+      eventBus.emit('house:sold', { player, space, houses: housesBefore - 1 });
+      eventBus.emit('player:moneyChanged', { player, amount: sellValue, reason: `Sold house on ${space.name}` });
+      
+      return true;
+    }
+    return false;
+  }
+
+  // === MORTGAGE SYSTEM ===
+
+  // Mortgage a property
+  mortgageProperty(position) {
+    const player = this.getCurrentPlayer();
+    
+    if (this.propertyManager.getOwner(position) !== player.id) return false;
+    if (this.propertyManager.isMortgaged(position)) return false;
+    if (this.propertyManager.getHouses(position) > 0) return false;
+    
+    const mortgageValue = this.propertyManager.mortgage(position);
+    if (mortgageValue > 0) {
+      player.addMoney(mortgageValue);
+      
+      const space = BOARD_SPACES[position];
+      eventBus.emit('property:mortgaged', { player, space, amount: mortgageValue });
+      eventBus.emit('player:moneyChanged', { player, amount: mortgageValue, reason: `Mortgaged ${space.name}` });
+      
+      return true;
+    }
+    return false;
+  }
+
+  // Unmortgage a property
+  unmortgageProperty(position) {
+    const player = this.getCurrentPlayer();
+    
+    if (this.propertyManager.getOwner(position) !== player.id) return false;
+    if (!this.propertyManager.isMortgaged(position)) return false;
+    
+    const space = BOARD_SPACES[position];
+    const unmortgageCost = Math.floor(space.mortgage * 1.1);
+    
+    if (!player.canAfford(unmortgageCost)) return false;
+    
+    this.propertyManager.unmortgage(position);
+    player.removeMoney(unmortgageCost);
+    
+    eventBus.emit('property:unmortgaged', { player, space, amount: unmortgageCost });
+    eventBus.emit('player:moneyChanged', { player, amount: -unmortgageCost, reason: `Unmortgaged ${space.name}` });
+    
+    return true;
+  }
+
+  // === BANKRUPTCY SYSTEM ===
+
+  // Check if player can afford an amount (considering assets)
+  canPlayerAfford(player, amount) {
+    if (player.money >= amount) return true;
+    
+    // Calculate total possible money from selling houses and mortgaging
+    let potential = player.money;
+    const properties = this.propertyManager.getPlayerProperties(player.id);
+    
+    properties.forEach(prop => {
+      if (prop.houses > 0) {
+        const space = BOARD_SPACES[prop.position];
+        // Sell houses at half price
+        potential += Math.floor(space.houseCost / 2) * (prop.houses === 5 ? 5 : prop.houses);
+      }
+      if (!prop.mortgaged) {
+        potential += BOARD_SPACES[prop.position].mortgage;
+      }
+    });
+    
+    return potential >= amount;
+  }
+
+  // Declare bankruptcy
+  declareBankruptcy(player, creditor = null) {
+    player.goBankrupt();
+    
+    if (creditor) {
+      // Transfer all properties to creditor
+      this.propertyManager.transferProperties(player.id, creditor.id);
+      creditor.addMoney(player.money);
+      
+      // Transfer any jail free cards
+      while (player.getOutOfJailCards > 0) {
+        player.useGetOutOfJailCard();
+        creditor.addGetOutOfJailCard();
+      }
+    } else {
+      // Bank takes everything - return to bank
+      this.propertyManager.transferProperties(player.id, null);
+    }
+    
+    player.money = 0;
+    
+    eventBus.emit('player:bankrupt', { player, creditor });
+    
+    // Check win condition
+    this.checkWinCondition();
+  }
+
+  // Calculate total net worth
+  calculateNetWorth(player) {
+    let netWorth = player.money;
+    const properties = this.propertyManager.getPlayerProperties(player.id);
+    
+    properties.forEach(prop => {
+      const space = BOARD_SPACES[prop.position];
+      
+      // Property value (mortgage value)
+      if (!prop.mortgaged) {
+        netWorth += space.mortgage;
+      }
+      
+      // House value (sell at half)
+      if (prop.houses > 0) {
+        netWorth += Math.floor(space.houseCost / 2) * (prop.houses === 5 ? 5 : prop.houses);
+      }
+    });
+    
+    return netWorth;
+  }
+
+  // Serialize game state for saving
+  toJSON() {
+    return {
+      phase: this.phase,
+      turnPhase: this.turnPhase,
+      players: this.players.map(p => p.toJSON()),
+      currentPlayerIndex: this.currentPlayerIndex,
+      turnNumber: this.turnNumber,
+      doublesCount: this.doublesCount,
+      lastDiceRoll: this.lastDiceRoll,
+      cardDeck: this.cardDeck.toJSON(),
+      propertyManager: this.propertyManager.toJSON()
+    };
+  }
+
+  // Load game state
+  fromJSON(data) {
+    this.phase = data.phase;
+    this.turnPhase = data.turnPhase;
+    this.players = data.players.map(p => Player.fromJSON(p));
+    this.currentPlayerIndex = data.currentPlayerIndex;
+    this.turnNumber = data.turnNumber;
+    this.doublesCount = data.doublesCount;
+    this.lastDiceRoll = data.lastDiceRoll || null;
+    if (data.cardDeck) this.cardDeck.fromJSON(data.cardDeck);
+    this.propertyManager.fromJSON(data.propertyManager);
+  }
+}
+
+export default GameState;

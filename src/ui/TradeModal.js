@@ -1,0 +1,299 @@
+// Trade Modal UI
+
+import { BOARD_SPACES } from '../core/Board.js';
+import { COLOR_GROUPS, TOKENS } from '../utils/Constants.js';
+import { formatMoney } from '../utils/Helpers.js';
+import eventBus from '../utils/EventBus.js';
+
+export class TradeModal {
+  constructor() {
+    this.createModal();
+    this.isActive = false;
+    this.trade = null;
+    this.mode = 'create'; // 'create' or 'review'
+    
+    this.setupEventListeners();
+  }
+
+  createModal() {
+    this.modal = document.createElement('div');
+    this.modal.id = 'trade-modal';
+    this.modal.className = 'modal hidden';
+    this.modal.innerHTML = `
+      <div class="modal-content trade-content">
+        <h2>🤝 TRADE</h2>
+        
+        <div class="trade-panels">
+          <!-- Your offer panel -->
+          <div class="trade-panel offer-panel">
+            <h3 id="trade-offer-title">You Offer</h3>
+            <div class="trade-properties" id="trade-offer-properties"></div>
+            <div class="trade-money">
+              <label>Money: $</label>
+              <input type="number" id="trade-offer-money" value="0" min="0">
+            </div>
+            <div class="trade-jail-cards">
+              <label>Jail Cards:</label>
+              <input type="number" id="trade-offer-jail" value="0" min="0" max="2">
+            </div>
+          </div>
+          
+          <!-- Request panel -->
+          <div class="trade-panel request-panel">
+            <h3 id="trade-request-title">You Request</h3>
+            <div class="trade-properties" id="trade-request-properties"></div>
+            <div class="trade-money">
+              <label>Money: $</label>
+              <input type="number" id="trade-request-money" value="0" min="0">
+            </div>
+            <div class="trade-jail-cards">
+              <label>Jail Cards:</label>
+              <input type="number" id="trade-request-jail" value="0" min="0" max="2">
+            </div>
+          </div>
+        </div>
+        
+        <div class="trade-buttons" id="trade-buttons">
+          <button id="trade-submit-btn" class="action-btn primary">Submit Offer</button>
+          <button id="trade-cancel-btn" class="action-btn">Cancel</button>
+        </div>
+        
+        <div class="trade-review-buttons hidden" id="trade-review-buttons">
+          <button id="trade-accept-btn" class="action-btn primary">Accept</button>
+          <button id="trade-reject-btn" class="action-btn">Reject</button>
+        </div>
+      </div>
+    `;
+    
+    document.body.appendChild(this.modal);
+    
+    // Get element references
+    this.offerTitle = document.getElementById('trade-offer-title');
+    this.requestTitle = document.getElementById('trade-request-title');
+    this.offerProperties = document.getElementById('trade-offer-properties');
+    this.requestProperties = document.getElementById('trade-request-properties');
+    this.offerMoney = document.getElementById('trade-offer-money');
+    this.requestMoney = document.getElementById('trade-request-money');
+    this.offerJail = document.getElementById('trade-offer-jail');
+    this.requestJail = document.getElementById('trade-request-jail');
+    this.createButtons = document.getElementById('trade-buttons');
+    this.reviewButtons = document.getElementById('trade-review-buttons');
+    this.submitBtn = document.getElementById('trade-submit-btn');
+    this.cancelBtn = document.getElementById('trade-cancel-btn');
+    this.acceptBtn = document.getElementById('trade-accept-btn');
+    this.rejectBtn = document.getElementById('trade-reject-btn');
+  }
+
+  setupEventListeners() {
+    eventBus.on('trade:created', (data) => this.onTradeCreated(data));
+    eventBus.on('trade:submitted', (data) => this.onTradeSubmitted(data));
+    eventBus.on('trade:accepted', () => this.hide());
+    eventBus.on('trade:rejected', () => this.hide());
+    eventBus.on('trade:cancelled', () => this.hide());
+
+    this.submitBtn.addEventListener('click', () => this.onSubmit());
+    this.cancelBtn.addEventListener('click', () => this.onCancel());
+    this.acceptBtn.addEventListener('click', () => this.onAccept());
+    this.rejectBtn.addEventListener('click', () => this.onReject());
+
+    // Money input changes
+    this.offerMoney.addEventListener('change', () => this.onOfferMoneyChange());
+    this.requestMoney.addEventListener('change', () => this.onRequestMoneyChange());
+    this.offerJail.addEventListener('change', () => this.onOfferJailChange());
+    this.requestJail.addEventListener('change', () => this.onRequestJailChange());
+  }
+
+  onTradeCreated(data) {
+    this.trade = data.trade;
+    this.mode = 'create';
+    this.renderCreateMode();
+    this.show();
+  }
+
+  onTradeSubmitted(data) {
+    this.trade = data.trade;
+    this.mode = 'review';
+    this.renderReviewMode();
+    this.show();
+  }
+
+  renderCreateMode() {
+    const from = this.trade.fromPlayer;
+    const to = this.trade.toPlayer;
+    
+    this.offerTitle.textContent = `${from.name} Offers`;
+    this.requestTitle.textContent = `Request from ${to.name}`;
+    
+    // Render properties
+    this.renderOfferableProperties(from, this.offerProperties, 'offer');
+    this.renderOfferableProperties(to, this.requestProperties, 'request');
+    
+    // Set money limits
+    this.offerMoney.max = from.money;
+    this.requestMoney.max = to.money;
+    this.offerMoney.value = 0;
+    this.requestMoney.value = 0;
+    
+    // Set jail card limits
+    this.offerJail.max = from.getOutOfJailCards;
+    this.requestJail.max = to.getOutOfJailCards;
+    this.offerJail.value = 0;
+    this.requestJail.value = 0;
+    
+    // Show create buttons
+    this.createButtons.classList.remove('hidden');
+    this.reviewButtons.classList.add('hidden');
+    
+    // Enable inputs
+    this.offerMoney.disabled = false;
+    this.requestMoney.disabled = false;
+    this.offerJail.disabled = false;
+    this.requestJail.disabled = false;
+  }
+
+  renderReviewMode() {
+    const from = this.trade.fromPlayer;
+    const to = this.trade.toPlayer;
+    
+    this.offerTitle.textContent = `${from.name} Offers`;
+    this.requestTitle.textContent = `${from.name} Requests`;
+    
+    // Show selected properties only
+    this.renderSelectedProperties(this.trade.offering.properties, this.offerProperties);
+    this.renderSelectedProperties(this.trade.requesting.properties, this.requestProperties);
+    
+    // Show money values
+    this.offerMoney.value = this.trade.offering.money;
+    this.requestMoney.value = this.trade.requesting.money;
+    this.offerJail.value = this.trade.offering.jailCards;
+    this.requestJail.value = this.trade.requesting.jailCards;
+    
+    // Disable inputs in review mode
+    this.offerMoney.disabled = true;
+    this.requestMoney.disabled = true;
+    this.offerJail.disabled = true;
+    this.requestJail.disabled = true;
+    
+    // Show review buttons
+    this.createButtons.classList.add('hidden');
+    this.reviewButtons.classList.remove('hidden');
+  }
+
+  renderOfferableProperties(player, container, type) {
+    container.innerHTML = '';
+    
+    player.properties.forEach(pos => {
+      const space = BOARD_SPACES[pos];
+      const item = document.createElement('div');
+      item.className = 'trade-property-item';
+      item.dataset.position = pos;
+      
+      const colorBar = space.colorGroup ? 
+        `<div class="color-bar" style="background: ${COLOR_GROUPS[space.colorGroup]?.cssColor || '#333'}"></div>` : '';
+      
+      item.innerHTML = `
+        ${colorBar}
+        <span class="property-name">${space.name}</span>
+        <input type="checkbox" class="property-checkbox" data-type="${type}" data-position="${pos}">
+      `;
+      
+      const checkbox = item.querySelector('.property-checkbox');
+      checkbox.addEventListener('change', (e) => this.onPropertyToggle(e, type, pos));
+      
+      container.appendChild(item);
+    });
+
+    if (player.properties.length === 0) {
+      container.innerHTML = '<div class="no-properties">No properties to trade</div>';
+    }
+  }
+
+  renderSelectedProperties(positions, container) {
+    container.innerHTML = '';
+    
+    positions.forEach(pos => {
+      const space = BOARD_SPACES[pos];
+      const item = document.createElement('div');
+      item.className = 'trade-property-item selected';
+      
+      const colorBar = space.colorGroup ? 
+        `<div class="color-bar" style="background: ${COLOR_GROUPS[space.colorGroup]?.cssColor || '#333'}"></div>` : '';
+      
+      item.innerHTML = `
+        ${colorBar}
+        <span class="property-name">${space.name}</span>
+      `;
+      
+      container.appendChild(item);
+    });
+
+    if (positions.length === 0) {
+      container.innerHTML = '<div class="no-properties">Nothing</div>';
+    }
+  }
+
+  onPropertyToggle(e, type, position) {
+    if (type === 'offer') {
+      if (e.target.checked) {
+        this.trade.offerProperty(position);
+      } else {
+        this.trade.removeOfferedProperty(position);
+      }
+    } else {
+      if (e.target.checked) {
+        this.trade.requestProperty(position);
+      } else {
+        this.trade.removeRequestedProperty(position);
+      }
+    }
+  }
+
+  onOfferMoneyChange() {
+    const amount = parseInt(this.offerMoney.value) || 0;
+    this.trade.setOfferedMoney(amount);
+  }
+
+  onRequestMoneyChange() {
+    const amount = parseInt(this.requestMoney.value) || 0;
+    this.trade.setRequestedMoney(amount);
+  }
+
+  onOfferJailChange() {
+    const count = parseInt(this.offerJail.value) || 0;
+    this.trade.offerJailCard(count);
+  }
+
+  onRequestJailChange() {
+    const count = parseInt(this.requestJail.value) || 0;
+    this.trade.requestJailCard(count);
+  }
+
+  onSubmit() {
+    eventBus.emit('ui:tradeSubmit');
+  }
+
+  onCancel() {
+    eventBus.emit('ui:tradeCancel');
+  }
+
+  onAccept() {
+    eventBus.emit('ui:tradeAccept');
+  }
+
+  onReject() {
+    eventBus.emit('ui:tradeReject');
+  }
+
+  show() {
+    this.modal.classList.remove('hidden');
+    this.isActive = true;
+  }
+
+  hide() {
+    this.modal.classList.add('hidden');
+    this.isActive = false;
+    this.trade = null;
+  }
+}
+
+export default TradeModal;
