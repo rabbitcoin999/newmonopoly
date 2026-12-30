@@ -120,5 +120,104 @@ gs2.fromJSON(saved);
 check('creditor with id 0 restored correctly', gs2.pendingDebt.creditor !== null && gs2.pendingDebt.creditor.id === 0);
 check('debtor restored', gs2.pendingDebt.player.id === p2.id);
 
+// --- Test 7: manual debt management (sell house / mortgage) for a
+// non-current player, with even-sell and color-group mortgage rules ---
+const gs5 = new GameState();
+gs5.initGame([
+  { token: 'dog', name: 'Debtor', type: 'human' },
+  { token: 'car', name: 'Other', type: 'ai_easy' }
+]);
+const h5 = gs5.players[0];
+const pm5 = gs5.propertyManager;
+pm5.setOwner(1, h5.id); // Mediterranean
+pm5.setOwner(3, h5.id); // Baltic
+pm5.addHouse(1); // 1,0 (even-build applies on the way up)
+pm5.addHouse(3); // 1,1
+pm5.addHouse(1); // 2,1
+gs5.currentPlayerIndex = 1; // the debtor is NOT the current player
+
+const cashBefore = h5.money;
+check('non-current player can sell a house', gs5.sellHouse(1, h5) === true && pm5.getHouses(1) === 1);
+check('house sale pays half house cost', h5.money === cashBefore + 25);
+
+// even-sell: pos3 now has 1 house like pos1 -> allowed; rebuild uneven first
+pm5.addHouse(1); // 2,1 again (no money change)
+const cashBeforeBlock = h5.money;
+check('even-sell blocks selling from the lower-built property',
+  gs5.sellHouse(3, h5) === false && pm5.getHouses(3) === 1 && h5.money === cashBeforeBlock);
+
+// mortgage blocked while the property itself has houses...
+check('mortgage blocked on a built property', gs5.mortgageProperty(1, h5) === false);
+// ...and while ANY property in the color group has buildings
+check('mortgage blocked while color group has buildings', gs5.mortgageProperty(3, h5) === false);
+// clear the group, then mortgage works and pays the mortgage value
+pm5.removeHouse(1); pm5.removeHouse(1); pm5.removeHouse(3); // sell down to 0,0
+const cashBeforeMort = h5.money;
+check('mortgage allowed once group is clear',
+  gs5.mortgageProperty(3, h5) === true && pm5.getProperty(3).mortgaged === true);
+check('mortgage pays the mortgage value', h5.money === cashBeforeMort + 30);
+
+// --- Test 8: bankruptcy transfers the estate into creditor.properties ---
+const gs6 = new GameState();
+gs6.initGame([
+  { token: 'dog', name: 'Cred', type: 'human' },
+  { token: 'hat', name: 'Victim', type: 'ai_easy' }
+]);
+const c6 = gs6.players[0];
+const v6 = gs6.players[1];
+const pm6 = gs6.propertyManager;
+pm6.setOwner(5, v6.id); v6.addProperty(5);   // Reading Railroad
+pm6.setOwner(15, v6.id); v6.addProperty(15); // Pennsylvania RR
+pm6.setOwner(39, v6.id); v6.addProperty(39); // Boardwalk
+v6.money = 100;
+gs6.declareBankruptcy(v6, c6);
+check('bankrupt player.properties cleared', v6.properties.length === 0);
+check('creditor.properties received the estate',
+  c6.properties.includes(5) && c6.properties.includes(15) && c6.properties.includes(39));
+check('ownership map transferred', pm6.getOwner(5) === c6.id && pm6.getOwner(39) === c6.id);
+check('inherited property is tradable (ownsProperty)', c6.ownsProperty(15));
+
+// --- Test 9: AI bankrupt in jail on the forced-bail turn ---
+const gs7 = new GameState();
+gs7.initGame([
+  { token: 'dog', name: 'H7', type: 'human' },
+  { token: 'iron', name: 'Jailer', type: 'ai_easy' },
+  { token: 'boot', name: 'Next', type: 'ai_easy' }
+]);
+const j7 = gs7.players[1];
+j7.goToJail();
+j7.jailTurns = 3;
+j7.money = 0;
+gs7.currentPlayerIndex = 1;
+// force a non-doubles roll so the forced-bail path runs deterministically
+gs7.dice.roll = () => ({ die1: 2, die2: 3, total: 5, isDoubles: false });
+const roll7 = gs7.handleJailRoll();
+check('bankrupt in jail stays bankrupt', j7.isBankrupt === true);
+check('bankrupt in jail does not move', j7.position === 10 && j7.inJail === true);
+check('bankrupt-in-jail turn ends (POST_ROLL)', gs7.turnPhase === 'post_roll');
+
+// --- Test 10: forced jail bail afterPay advances via handleLanding ---
+const gs8 = new GameState();
+gs8.initGame([
+  { token: 'dog', name: 'H8', type: 'human' },
+  { token: 'iron', name: 'A8', type: 'ai_easy' }
+]);
+const h8 = gs8.players[0];
+h8.goToJail();
+h8.jailTurns = 3;
+h8.money = 0;
+const pm8 = gs8.propertyManager;
+pm8.setOwner(6, gs8.players[1].id); // AI owns Oriental Ave ($100 mortgage)
+h8.addProperty(6);
+gs8.currentPlayerIndex = 0;
+gs8.dice.roll = () => ({ die1: 2, die2: 3, total: 5, isDoubles: false });
+gs8.handleJailRoll(); // non-doubles roll -> forced bail -> pending debt
+check('forced bail creates pending debt', gs8.awaitingDebt === true);
+h8.money = 200; // modal's pay path: liquidation not needed, cash covers it
+const paid8 = gs8.resolveDebt();
+check('forced bail debt resolved', paid8 === true && h8.inJail === false);
+check('afterPay moved the player out of jail', h8.position !== 10);
+check('resolveDebt did not stomp the landing phase', gs8.turnPhase !== 'pre_roll');
+
 console.log(failures === 0 ? '\nALL TESTS PASSED' : `\n${failures} TEST(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

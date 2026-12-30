@@ -122,11 +122,13 @@ export class GameState {
             this.movePlayer(player, roll.total);
           };
         } else if (!result.bankrupt) {
-          // A bankrupt player cannot leave jail or move - the turn logic
-          // handles the bankruptcy (win check / turn advance)
           player.leaveJail();
           eventBus.emit('player:leftJail', { player, method: 'forced' });
           this.movePlayer(player, roll.total);
+        } else {
+          // A bankrupt player cannot leave jail or move - put the turn in a
+          // state where it can be ended and handed to the next player
+          this.turnPhase = TURN_PHASES.POST_ROLL;
         }
       } else {
         // Still in jail
@@ -664,23 +666,24 @@ export class GameState {
     return false;
   }
 
-  // Sell a house from a property
-  sellHouse(position) {
-    const player = this.getCurrentPlayer();
+  // Sell a house from a property.
+  // `player` defaults to the current player; the debt modal passes the
+  // debtor explicitly (they may owe while it is someone else's turn).
+  sellHouse(position, player = this.getCurrentPlayer()) {
     const space = BOARD_SPACES[position];
-    
+
     if (!space || space.type !== SPACE_TYPES.PROPERTY) return false;
     if (this.propertyManager.getOwner(position) !== player.id) return false;
-    
+
     const housesBefore = this.propertyManager.getHouses(position);
-    
+
     if (this.propertyManager.removeHouse(position)) {
       const sellValue = Math.floor(space.houseCost / 2);
       player.addMoney(sellValue);
-      
-      eventBus.emit('house:sold', { player, space, houses: housesBefore - 1 });
+
+      eventBus.emit('house:sold', { player, space, position, houses: housesBefore - 1 });
       eventBus.emit('player:moneyChanged', { player, amount: sellValue, reason: `Sold house on ${space.name}` });
-      
+
       return true;
     }
     return false;
@@ -688,22 +691,19 @@ export class GameState {
 
   // === MORTGAGE SYSTEM ===
 
-  // Mortgage a property
-  mortgageProperty(position) {
-    const player = this.getCurrentPlayer();
-    
+  // Mortgage a property (see sellHouse for the player parameter)
+  mortgageProperty(position, player = this.getCurrentPlayer()) {
     if (this.propertyManager.getOwner(position) !== player.id) return false;
-    if (this.propertyManager.isMortgaged(position)) return false;
-    if (this.propertyManager.getHouses(position) > 0) return false;
-    
+    if (!this.propertyManager.canMortgage(position)) return false;
+
     const mortgageValue = this.propertyManager.mortgage(position);
     if (mortgageValue > 0) {
       player.addMoney(mortgageValue);
-      
+
       const space = BOARD_SPACES[position];
-      eventBus.emit('property:mortgaged', { player, space, amount: mortgageValue });
+      eventBus.emit('property:mortgaged', { player, space, position, amount: mortgageValue });
       eventBus.emit('player:moneyChanged', { player, amount: mortgageValue, reason: `Mortgaged ${space.name}` });
-      
+
       return true;
     }
     return false;
@@ -773,6 +773,10 @@ export class GameState {
         if (this.propertyManager.removeHouse(prop.position)) {
           const space = BOARD_SPACES[prop.position];
           player.addMoney(Math.floor(space.houseCost / 2));
+          eventBus.emit('house:sold', {
+            player, space, position: prop.position,
+            houses: this.propertyManager.getHouses(prop.position)
+          });
           eventBus.emit('player:moneyChanged', {
             player, amount: Math.floor(space.houseCost / 2),
             reason: `Forced sale - house on ${space.name}`
@@ -783,9 +787,11 @@ export class GameState {
       }
       if (acted) continue;
 
-      // 2. Mortgage properties - lowest mortgage value first (keep the good stuff)
+      // 2. Mortgage properties - lowest mortgage value first (keep the good
+      // stuff). A property whose color group still has buildings cannot be
+      // mortgaged (official rule) - houses are sold first anyway.
       const mortgageable = properties
-        .filter(p => !p.mortgaged)
+        .filter(p => !p.mortgaged && !this.propertyManager.groupHasBuildings(p.position))
         .map(p => ({ position: p.position, value: BOARD_SPACES[p.position].mortgage || 0 }))
         .sort((a, b) => a.value - b.value);
 
@@ -884,8 +890,13 @@ export class GameState {
     if (debt.creditor) {
       eventBus.emit('player:moneyChanged', { player: debt.creditor, amount: debt.amount, reason: `From ${debt.player.name} (${debt.reason})` });
     }
-    if (typeof debt.afterPay === 'function') debt.afterPay();
-    this.turnPhase = TURN_PHASES.POST_ROLL;
+    if (typeof debt.afterPay === 'function') {
+      // The hook advances the turn itself (e.g. forced jail bail leaves jail,
+      // moves the player and lands them) - don't stomp the phase it sets
+      debt.afterPay();
+    } else {
+      this.turnPhase = TURN_PHASES.POST_ROLL;
+    }
     eventBus.emit('debt:resolved', { player: debt.player });
     this.showNextDebt();
     return true;
@@ -921,13 +932,18 @@ export class GameState {
   // Declare bankruptcy
   declareBankruptcy(player, creditor = null) {
     const remainingCash = player.money;
+    // Capture the estate BEFORE goBankrupt() clears player.properties
+    const estatePositions = this.propertyManager.getPlayerProperties(player.id).map(p => p.position);
     player.goBankrupt();
-    
+
     if (creditor) {
       // Transfer all properties to creditor
       this.propertyManager.transferProperties(player.id, creditor.id);
+      // Keep the creditor's own property list in sync so the inherited
+      // properties show up in trades and the properties panel
+      estatePositions.forEach(pos => creditor.addProperty(pos));
       creditor.addMoney(remainingCash);
-      
+
       // Transfer any jail free cards
       while (player.getOutOfJailCards > 0) {
         player.useGetOutOfJailCard();

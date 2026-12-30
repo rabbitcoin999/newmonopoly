@@ -62,15 +62,33 @@ export class PropertyManager {
     return prop && prop.mortgaged;
   }
 
-  // Mortgage a property
+  // Mortgage a property.
+  // Official rule: a property may not be mortgaged while ANY property in
+  // its color group has buildings (houses/hotel).
   mortgage(position) {
     const prop = this.properties.get(position);
-    if (prop && !prop.mortgaged && prop.houses === 0) {
+    if (prop && !prop.mortgaged && prop.houses === 0 && !this.groupHasBuildings(position)) {
       prop.mortgaged = true;
       const space = this.getSpaceData(position);
       return space.mortgage; // Return mortgage value
     }
     return 0;
+  }
+
+  // True when any property in this position's color group has buildings.
+  // Railroads and utilities have no buildings, so they are always clear.
+  groupHasBuildings(position) {
+    const space = this.getSpaceData(position);
+    if (!space.colorGroup) return false;
+    return getColorGroupProperties(space.colorGroup).some(
+      groupSpace => (this.properties.get(groupSpace.position)?.houses || 0) > 0
+    );
+  }
+
+  // Whether the property can be mortgaged right now (owner checked separately)
+  canMortgage(position) {
+    const prop = this.properties.get(position);
+    return !!prop && !prop.mortgaged && prop.houses === 0 && !this.groupHasBuildings(position);
   }
 
   // Unmortgage a property

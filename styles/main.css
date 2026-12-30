@@ -1032,6 +1032,128 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   cursor: not-allowed;
 }
 
+.debt-options button.confirm {
+  background: #b91c1c !important;
+  color: #fff;
+}
+
+/* Manual debt asset management (grouped, paginated by color) */
+.debt-assets {
+  margin-top: 10px;
+  text-align: left;
+}
+
+.debt-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.debt-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #ddd;
+  border-radius: 10px;
+  padding: 3px 8px;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.debt-tab.active {
+  background: #4a4a8a;
+  border-color: #7c7cf0;
+  color: #fff;
+}
+
+.debt-tab-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.debt-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.debt-asset {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 8px;
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.debt-asset-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.debt-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.debt-asset-title {
+  font-size: 0.78rem;
+  color: #eee;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+}
+
+.debt-asset-status {
+  font-size: 0.72rem;
+  flex-shrink: 0;
+  letter-spacing: -2px;
+}
+
+.debt-asset-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.debt-asset-actions button {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 6px;
+  font-size: 0.7rem;
+  border-radius: 6px;
+  background: #3a3a6a;
+  color: #ffd76a;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.debt-asset-actions button:hover:not(:disabled) {
+  background: #4a4a8a;
+}
+
+.debt-asset-actions button:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  color: #999;
+}
+
 /* Property Info Tooltip */
 .property-tooltip {
   position: absolute;
@@ -1457,6 +1579,13 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   .save-slot { padding: 6px 10px; }
   .property-management { padding: 10px; }
   #property-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+
+  /* Debt modal: single-column assets, tighter summary, no heading */
+  .debt-content h2 { display: none; }
+  .debt-message { margin-bottom: 6px; }
+  .debt-details { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; padding: 6px 8px; margin-bottom: 6px; }
+  .debt-row { padding: 1px 0; }
+  .debt-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Wide but not tall: player slots side by side */
@@ -1467,6 +1596,12 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   .players-config { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
   .player-slot { margin: 0; padding: 8px; gap: 6px; }
   .player-slot .token-select { max-width: 120px; }
+
+  /* Debt modal: actions in one row to save height */
+  .debt-content { width: min(560px, calc(100vw - 16px)); padding: 12px 16px; }
+  .debt-options { flex-direction: row; margin-top: 8px; }
+  .debt-options button { flex: 1; padding: 8px 12px; }
+  .debt-hint { display: none; }
 }
 
 /* Short screens (phones in landscape, small laptop windows) */
@@ -1525,9 +1660,18 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   .auction-ai-status { grid-column: 2; grid-row: 3; align-self: end; margin-top: 8px; }
 
   .jail-content { width: min(480px, calc(100vw - 16px)); padding: 12px 16px; }
-  .debt-content { width: min(480px, calc(100vw - 16px)); padding: 12px 16px; }
-  .debt-options { margin-top: 8px; gap: 6px; }
-  .debt-options button { padding: 8px 12px; }
+  .debt-content { width: min(560px, calc(100vw - 16px)); padding: 8px 12px; }
+  .debt-content h2 { display: none; }
+  .debt-message { font-size: 0.95rem; margin-bottom: 4px; }
+  .debt-details { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; padding: 5px 8px; margin-bottom: 6px; }
+  .debt-row { padding: 1px 0; font-size: 0.8rem; }
+  .debt-details .debt-row.outcome { grid-column: 1 / -1; padding-top: 4px; margin-top: 2px; }
+  .debt-assets { margin-top: 4px; }
+  .debt-grid { gap: 4px; }
+  .debt-asset { padding: 4px 6px; gap: 2px; }
+  .debt-hint { display: none; }
+  .debt-options { flex-direction: row; margin-top: 6px; gap: 6px; }
+  .debt-options button { flex: 1; padding: 8px 10px; font-size: 0.85rem; }
   .jail-icon { display: none; }
   .jail-options { margin-top: 8px; gap: 6px; }
   .jail-options button { padding: 8px 12px; }

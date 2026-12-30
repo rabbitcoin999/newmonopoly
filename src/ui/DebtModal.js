@@ -1,15 +1,32 @@
 // Debt / Bankruptcy Modal - shown when a human player owes more cash than
-// they have. They can raise money by selling assets (auto-liquidation) and
-// pay, or declare bankruptcy and hand everything to the creditor/bank.
+// they have. They can raise money MANUALLY (sell houses at half price,
+// mortgage properties), auto-liquidate, or declare bankruptcy.
+// Manual mode only appears when the debt is still raisable
+// (gameState.canPlayerAfford); otherwise only bankruptcy is offered.
 
 import { formatMoney } from '../utils/Helpers.js';
+import { COLOR_GROUPS } from '../utils/Constants.js';
+import { BOARD_SPACES, SPACE_TYPES, getColorGroupProperties } from '../core/Board.js';
 import eventBus from '../utils/EventBus.js';
+
+// Pagination order for the color-group tabs (Board.js group keys)
+const GROUP_ORDER = ['brown', 'lightblue', 'pink', 'orange', 'red', 'yellow', 'green', 'blue', 'railroad', 'utility'];
+
+// Short tab labels so ten chips stay readable even on a 360px screen
+const GROUP_LABELS = {
+  brown: 'Brown', lightblue: 'L. Blue', pink: 'Pink', orange: 'Orange',
+  red: 'Red', yellow: 'Yellow', green: 'Green', blue: 'D. Blue',
+  railroad: 'Railroads', utility: 'Utilities'
+};
 
 export class DebtModal {
   constructor(getGameState) {
     this.getGameState = getGameState; // () => current GameState instance
     this.debt = null;
     this.isActive = false;
+    this.selectedGroup = null;  // currently shown color group (pagination)
+    this.confirming = false;    // two-step bankruptcy confirmation
+    this.confirmTimer = null;
 
     this.createModal();
     this.setupEventListeners();
@@ -28,11 +45,15 @@ export class DebtModal {
         <h2>💸 DEBT DUE</h2>
         <p class="debt-message" id="debt-message"></p>
         <div class="debt-details" id="debt-details"></div>
-        <p class="debt-hint">You don't have enough cash. The bank will sell your
-        houses (half price) and mortgage properties (no houses on them) to raise
-        the money.</p>
+        <div id="debt-assets" class="debt-assets">
+          <div class="debt-tabs" id="debt-tabs"></div>
+          <div class="debt-grid" id="debt-grid"></div>
+          <p class="debt-hint">Sell houses (half price, evenly) or mortgage
+          properties (no buildings in the color group) to raise the money.</p>
+        </div>
         <div class="debt-options">
-          <button id="debt-pay-btn" class="action-btn primary">💵 Sell Assets &amp; Pay</button>
+          <button id="debt-pay-btn" class="action-btn primary">💵 Pay Debt</button>
+          <button id="debt-auto-btn" class="action-btn">🤖 Auto Sell</button>
           <button id="debt-bankrupt-btn" class="action-btn danger">🏳️ Declare Bankruptcy</button>
         </div>
       </div>
@@ -42,43 +63,59 @@ export class DebtModal {
 
     this.message = document.getElementById('debt-message');
     this.details = document.getElementById('debt-details');
+    this.assetsSection = document.getElementById('debt-assets');
+    this.tabsEl = document.getElementById('debt-tabs');
+    this.gridEl = document.getElementById('debt-grid');
     this.payBtn = document.getElementById('debt-pay-btn');
+    this.autoBtn = document.getElementById('debt-auto-btn');
     this.bankruptBtn = document.getElementById('debt-bankrupt-btn');
+
+    this.payBtn.addEventListener('click', () => this.onPay());
+    this.autoBtn.addEventListener('click', () => this.onAutoSell());
+    this.bankruptBtn.addEventListener('click', () => this.onBankrupt());
   }
 
   setupEventListeners() {
-    this.payBtn.addEventListener('click', () => this.onPay());
-    this.bankruptBtn.addEventListener('click', () => this.onBankrupt());
     eventBus.on('player:debt', (data) => this.show(data));
+  }
+
+  // All color groups (in board order) in which the debtor owns property
+  getOwnedGroups() {
+    const gs = this.gameState;
+    if (!gs || !this.debt) return [];
+    const ownerId = this.debt.player.id;
+    const groups = [];
+
+    for (const key of GROUP_ORDER) {
+      const positions = key === 'railroad'
+        ? BOARD_SPACES.filter(s => s.type === SPACE_TYPES.RAILROAD).map(s => s.position)
+        : key === 'utility'
+          ? BOARD_SPACES.filter(s => s.type === SPACE_TYPES.UTILITY).map(s => s.position)
+          : getColorGroupProperties(key).map(s => s.position);
+
+      const owned = positions.filter(pos => gs.propertyManager.getProperty(pos)?.owner === ownerId);
+      if (owned.length > 0) groups.push({ key, positions: owned });
+    }
+    return groups;
   }
 
   show(debt) {
     this.debt = debt;
     this.isActive = true;
+    this.selectedGroup = null;
+    this.resetConfirm();
 
-    const player = debt.player;
-    const creditorName = debt.creditor ? debt.creditor.name : 'the Bank';
-
-    this.message.textContent = `${player.name} owes ${formatMoney(debt.amount)} to ${creditorName}`;
-
-    // Guard: gameState may not be ready in rare edge cases
     const gs = this.gameState;
-    const netWorth = gs ? gs.calculateNetWorth(player) : player.money;
-    const canRaise = gs ? gs.canPlayerAfford(player, debt.amount) : false;
+    // Manual management only makes sense if the debt is still raisable;
+    // otherwise bankruptcy is the only real option
+    const canRaise = gs ? gs.canPlayerAfford(debt.player, debt.amount) : false;
+    this.canRaise = canRaise;
 
-    this.details.innerHTML = `
-      <div class="debt-row"><span>Cash on hand</span><span>${formatMoney(player.money)}</span></div>
-      <div class="debt-row"><span>Total assets worth</span><span>${formatMoney(netWorth)}</span></div>
-      <div class="debt-row"><span>Amount owed</span><span>${formatMoney(debt.amount)}</span></div>
-      <div class="debt-row outcome ${canRaise ? 'ok' : 'bad'}">
-        <span>${canRaise ? 'You can raise enough by selling assets' : 'You cannot raise enough — bankruptcy awaits'}</span>
-      </div>
-    `;
+    this.assetsSection.classList.toggle('hidden', !canRaise);
+    this.autoBtn.classList.toggle('hidden', !canRaise);
 
-    this.payBtn.disabled = !canRaise;
-    this.payBtn.innerHTML = canRaise
-      ? `💵 Sell Assets &amp; Pay ${formatMoney(debt.amount)}`
-      : `💵 Not enough assets to cover ${formatMoney(debt.amount)}`;
+    this.renderDetails();
+    if (canRaise) this.renderAssets();
 
     this.modal.classList.remove('hidden');
   }
@@ -87,6 +124,137 @@ export class DebtModal {
     this.modal.classList.add('hidden');
     this.isActive = false;
     this.debt = null;
+    this.resetConfirm();
+  }
+
+  // Re-render cash/shortfall and the asset grid after every action
+  refresh() {
+    if (!this.debt || !this.isActive) return;
+    this.renderDetails();
+    if (this.canRaise) this.renderAssets();
+  }
+
+  renderDetails() {
+    const gs = this.gameState;
+    const player = this.debt.player;
+    const creditorName = this.debt.creditor ? this.debt.creditor.name : 'the Bank';
+    const owed = this.debt.amount;
+    const cash = player.money;
+    const shortfall = Math.max(0, owed - cash);
+
+    this.message.textContent = `${player.name} owes ${formatMoney(owed)} to ${creditorName}`;
+
+    this.details.innerHTML = `
+      <div class="debt-row"><span>Creditor</span><span>${creditorName}</span></div>
+      <div class="debt-row"><span>Amount owed</span><span>${formatMoney(owed)}</span></div>
+      <div class="debt-row"><span>Cash on hand</span><span>${formatMoney(cash)}</span></div>
+      <div class="debt-row outcome ${shortfall === 0 ? 'ok' : 'bad'}">
+        <span>Still short</span><span>${formatMoney(shortfall)}</span>
+      </div>
+    `;
+
+    // Pay stays disabled until the debt is fully covered by cash
+    this.payBtn.disabled = cash < owed;
+  }
+
+  renderAssets() {
+    const groups = this.getOwnedGroups();
+
+    // Paginate by color group: one tab per owned group
+    this.tabsEl.innerHTML = '';
+    if (groups.length > 1) {
+      for (const group of groups) {
+        const tab = document.createElement('button');
+        tab.className = 'debt-tab' + (group.key === this.selectedGroup ? ' active' : '');
+        const cssColor = COLOR_GROUPS[group.key]?.cssColor || '#888';
+        tab.innerHTML = `<span class="debt-tab-dot" style="background:${cssColor}"></span>${GROUP_LABELS[group.key] || group.key}`;
+        tab.addEventListener('click', () => {
+          this.selectedGroup = group.key;
+          this.renderAssets();
+        });
+        this.tabsEl.appendChild(tab);
+      }
+    }
+
+    if (!groups.find(g => g.key === this.selectedGroup)) {
+      this.selectedGroup = groups[0]?.key || null;
+    }
+    const current = groups.find(g => g.key === this.selectedGroup);
+
+    this.gridEl.innerHTML = '';
+    if (current) {
+      for (const position of current.positions) {
+        this.gridEl.appendChild(this.buildAssetRow(position));
+      }
+    }
+  }
+
+  buildAssetRow(position) {
+    const gs = this.gameState;
+    const player = this.debt.player;
+    const pm = gs.propertyManager;
+    const space = BOARD_SPACES[position];
+    const prop = pm.getProperty(position);
+    const isStreet = space.type === SPACE_TYPES.PROPERTY;
+
+    const row = document.createElement('div');
+    row.className = 'debt-asset';
+
+    // Status: hotel / houses / mortgage
+    let status = '';
+    if (prop.mortgaged) status = '🔒';
+    else if (prop.houses === 5) status = '🏨';
+    else if (prop.houses > 0) status = '🏠'.repeat(prop.houses);
+
+    const dotColor = COLOR_GROUPS[space.colorGroup || space.type]?.cssColor || '#666';
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'debt-asset-name';
+    nameEl.innerHTML = `
+      <span class="debt-dot" style="background:${dotColor}"></span>
+      <span class="debt-asset-title">${space.name}</span>
+      <span class="debt-asset-status">${status}</span>
+    `;
+
+    const actions = document.createElement('div');
+    actions.className = 'debt-asset-actions';
+
+    if (isStreet) {
+      // "Sell house": half the house cost, even-selling rule applies
+      const sellValue = Math.floor((space.houseCost || 0) / 2);
+      const canSell = prop.houses > 0 && !prop.mortgaged &&
+        pm.canSellHouseEvenly(position, player.id);
+      const sellBtn = document.createElement('button');
+      sellBtn.textContent = `Sell house +${formatMoney(sellValue)}`;
+      sellBtn.disabled = !canSell;
+      sellBtn.title = canSell
+        ? `Sell one house for ${formatMoney(sellValue)}`
+        : (prop.houses === 0 ? 'No houses to sell' : 'Houses must be sold evenly across the color group');
+      sellBtn.addEventListener('click', () => {
+        if (gs.sellHouse(position, player)) this.refresh();
+      });
+      actions.appendChild(sellBtn);
+    }
+
+    // "Mortgage": not allowed while ANY property in the color group has buildings
+    const mortgageValue = space.mortgage || 0;
+    const canMortgage = pm.canMortgage(position);
+    const mortgageBtn = document.createElement('button');
+    mortgageBtn.textContent = `Mortgage +${formatMoney(mortgageValue)}`;
+    mortgageBtn.disabled = !canMortgage;
+    mortgageBtn.title = prop.mortgaged
+      ? 'Already mortgaged'
+      : (prop.houses > 0 || pm.groupHasBuildings(position)
+        ? 'Sell all buildings in this color group first'
+        : `Mortgage for ${formatMoney(mortgageValue)}`);
+    mortgageBtn.addEventListener('click', () => {
+      if (gs.mortgageProperty(position, player)) this.refresh();
+    });
+    actions.appendChild(mortgageBtn);
+
+    row.appendChild(nameEl);
+    row.appendChild(actions);
+    return row;
   }
 
   onPay() {
@@ -94,24 +262,49 @@ export class DebtModal {
     const gs = this.gameState;
     if (!gs) return;
     const player = this.debt.player;
-    const target = this.debt.amount;
+    if (player.money < this.debt.amount) return; // guarded by the disabled button
 
-    // Sell houses / mortgage properties until we can cover the debt
-    gs.liquidateAssets(player, target);
-
-    if (player.money >= target) {
-      this.hide();
-      gs.resolveDebt();
-    }
+    this.hide();
+    gs.resolveDebt();
   }
 
+  // Keep the existing automatic liquidation as a one-click shortcut
+  onAutoSell() {
+    if (!this.debt) return;
+    const gs = this.gameState;
+    if (!gs) return;
+    gs.liquidateAssets(this.debt.player, this.debt.amount);
+    this.refresh();
+  }
+
+  // Bankruptcy is destructive, so it needs an explicit confirmation step
   onBankrupt() {
     if (!this.debt) return;
     const gs = this.gameState;
     if (!gs) return;
-    const player = this.debt.player;
-    const creditor = this.debt.creditor;
+
+    if (!this.confirming) {
+      this.confirming = true;
+      this.bankruptBtn.textContent = '⚠️ Sure? Click again to bankrupt';
+      this.bankruptBtn.classList.add('confirm');
+      this.confirmTimer = setTimeout(() => this.resetConfirm(), 4000);
+      return;
+    }
+
+    this.resetConfirm();
     this.hide();
     gs.resolveDebtBankruptcy();
   }
+
+  resetConfirm() {
+    this.confirming = false;
+    clearTimeout(this.confirmTimer);
+    this.confirmTimer = null;
+    if (this.bankruptBtn) {
+      this.bankruptBtn.textContent = '🏳️ Declare Bankruptcy';
+      this.bankruptBtn.classList.remove('confirm');
+    }
+  }
 }
+
+export default DebtModal;

@@ -431,8 +431,9 @@ export class GameController {
         this.hud.stopDiceRollAnimation();
         this.hud.updateDiceDisplay(roll.die1, roll.die2);
       });
-      // Staying in jail is already handled by onStayInJail()
-      if (!wasInJail) this.checkTurnComplete();
+      // Staying in jail is already handled by onStayInJail(). A player who
+      // went bankrupt in jail gets no such event - close out their turn here
+      if (!wasInJail || player.isBankrupt) this.checkTurnComplete();
       return;
     }
     
@@ -471,8 +472,8 @@ export class GameController {
     
     // Check turn phase to determine next action
     if (this.gameState.turnPhase === TURN_PHASES.POST_ROLL) {
-      // Check if rolled doubles (can roll again)
-      if (this.gameState.lastDiceRoll?.isDoubles && !player.inJail) {
+      // Check if rolled doubles (can roll again) - never for a bankrupt player
+      if (this.gameState.lastDiceRoll?.isDoubles && !player.inJail && !player.isBankrupt) {
         this.hud.showMessage('Doubles! Roll again!');
         this.gameState.turnPhase = TURN_PHASES.PRE_ROLL;
         
@@ -592,9 +593,9 @@ export class GameController {
     }
     
     if (this.gameState.turnPhase === TURN_PHASES.POST_ROLL) {
-      if (this.gameState.lastDiceRoll?.isDoubles && !player.inJail) {
+      if (this.gameState.lastDiceRoll?.isDoubles && !player.inJail && !player.isBankrupt) {
         this.gameState.turnPhase = TURN_PHASES.PRE_ROLL;
-        
+
         if (player.isAI()) {
           this.playAITurn();
         } else {
@@ -742,18 +743,26 @@ export class GameController {
         this.handleEndTurn();
       } else {
         // Non-current player went bankrupt - resume the current turn
-        if (player.isAI()) {
-          this.scheduleAIEndTurn();
-        } else {
-          this.checkTurnComplete();
-        }
+        this.resumeAfterDebt(player);
       }
       return;
     }
-    // Otherwise the current player may be an AI whose end-turn was
-    // blocked by the debt - resume it
-    if (player.isAI()) {
-      this.scheduleAIEndTurn();
+    // Otherwise the current player may be an AI whose turn was blocked by
+    // the debt - resume it
+    this.resumeAfterDebt(player);
+  }
+
+  // Continue the current player's turn after a human settled a debt
+  resumeAfterDebt(player) {
+    if (player.isAI() && !player.isBankrupt) {
+      // An AI that rolled doubles and had to wait for the human's debt still
+      // gets its extra roll - ending the turn here would skip it
+      if (this.gameState.turnPhase === TURN_PHASES.PRE_ROLL &&
+          this.gameState.lastDiceRoll?.isDoubles && !player.inJail) {
+        this.playAITurn();
+      } else {
+        this.scheduleAIEndTurn();
+      }
     } else {
       this.checkTurnComplete();
     }
