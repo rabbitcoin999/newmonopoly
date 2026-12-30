@@ -82,6 +82,10 @@ export class GameController {
     // Resume the turn after a human settles a debt (the current player may
     // be an AI whose end-turn was blocked, or the debtor themselves)
     eventBus.on('debt:resolved', () => this.onDebtResolved());
+
+    // Show the win screen when the game ends mid-turn (e.g. a bankruptcy
+    // leaves one active player) - GameState emits this from checkWinCondition
+    eventBus.on('game:over', (data) => this.showWinScreen(data.winner));
     
     // Listen for property management actions
     eventBus.on('ui:buildHouse', (data) => this.handleBuildHouse(data.position));
@@ -207,6 +211,11 @@ export class GameController {
     
     // Recreate tokens, AI controllers, managers
     this.setupGameEntities();
+    
+    // Re-open the debt modal if the save was paused on an unpaid debt
+    if (this.gameState.pendingDebt) {
+      this.debtModal.show(this.gameState.pendingDebt);
+    }
     
     // Sync visuals with the restored state
     this.syncLoadedVisuals();
@@ -702,10 +711,22 @@ export class GameController {
 
   // Property management (GameState returns true/false)
   onDebtResolved(data) {
-    if (!this.gameState || this.gameState.phase === GAME_PHASES.GAME_OVER) return;
+    if (!this.gameState || this.gameState.phase === GAME_PHASES.GAME_OVER) {
+      // game:over listener handles showing the win screen
+      if (this.gameState?.phase === GAME_PHASES.GAME_OVER) {
+        this.hud.hideActionPanel();
+      }
+      return;
+    }
     const player = this.gameState.getCurrentPlayer();
-    // If the debtor went bankrupt, they're no longer the current player
-    // after endTurn skips them. Just ensure the turn advances.
+    // If the debtor went bankrupt, they can't take any more actions -
+    // advance the turn for them (game over was already checked above)
+    if (data && data.bankrupt) {
+      this.handleEndTurn();
+      return;
+    }
+    // Otherwise the current player may be an AI whose end-turn was
+    // blocked by the debt - resume it
     if (player.isAI()) {
       this.scheduleAIEndTurn();
     } else {
@@ -807,6 +828,8 @@ export class GameController {
   }
 
   showWinScreen(winner) {
+    if (this.winScreenShown) return;
+    this.winScreenShown = true;
     const winScreen = document.createElement('div');
     winScreen.className = 'win-screen';
     winScreen.innerHTML = `

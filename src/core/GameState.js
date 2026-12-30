@@ -866,7 +866,7 @@ export class GameState {
     if (!debt) return false;
 
     this.pendingDebt = null;
-    if (debt.creditor) debt.creditor.addMoney(debt.player.money);
+    // declareBankruptcy() transfers the remaining cash to the creditor
     this.declareBankruptcy(debt.player, debt.creditor);
     this.turnPhase = TURN_PHASES.POST_ROLL;
     eventBus.emit('debt:resolved', { player: debt.player, bankrupt: true });
