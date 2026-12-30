@@ -511,6 +511,17 @@ body {
   font-size: 1.1rem;
 }
 
+.bidder-name.your-turn {
+  color: #ffd700;
+  text-shadow: 0 0 12px rgba(255, 215, 0, 0.6);
+  animation: yourTurnPulse 1.2s ease-in-out infinite;
+}
+
+@keyframes yourTurnPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+
 .bidder-money {
   color: #aaa;
   font-size: 0.9rem;

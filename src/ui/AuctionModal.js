@@ -5,6 +5,10 @@ import { COLOR_GROUPS, TOKENS } from '../utils/Constants.js';
 import { formatMoney } from '../utils/Helpers.js';
 import eventBus from '../utils/EventBus.js';
 
+// Seconds before a human's auction turn is auto-passed (prevents the game
+// appearing to stall when the player doesn't respond to the bid prompt)
+const AUTO_PASS_SECONDS = 15;
+
 export class AuctionModal {
   constructor() {
     this.createModal();
@@ -12,6 +16,8 @@ export class AuctionModal {
     this.currentPosition = null;
     this.currentBidder = null;
     this.currentBid = 0;
+    this.aiTurnTimer = null;
+    this.countdownTimer = null;
     
     this.setupEventListeners();
   }
@@ -100,6 +106,8 @@ export class AuctionModal {
     this.currentPosition = data.position;
     this.currentBid = 0;
     this.isActive = true;
+    this.clearTimers();
+    this.bidderName?.classList.remove('your-turn');
     
     const space = BOARD_SPACES[data.position];
     
@@ -142,22 +150,46 @@ export class AuctionModal {
     this.bidInput.min = minBid;
     
     // Show/hide controls based on human/AI
+    this.clearTimers();
     if (data.player.isAI()) {
       this.bidBtn.classList.add('hidden');
       this.passBtn.classList.add('hidden');
       this.bidInput.parentElement.classList.add('hidden');
       this.aiStatus.classList.remove('hidden');
+      this.bidderName.classList.remove('your-turn');
       
       // AI makes decision after delay
-      setTimeout(() => {
+      this.aiTurnTimer = setTimeout(() => {
         this.handleAITurn(data.player);
-      }, 1000);
+      }, 700);
     } else {
       this.bidBtn.classList.remove('hidden');
       this.passBtn.classList.remove('hidden');
       this.bidInput.parentElement.classList.remove('hidden');
       this.aiStatus.classList.add('hidden');
+      this.bidderName.classList.add('your-turn');
+      this.bidderMoney.textContent = `⏰ YOUR TURN — bid or pass (auto-pass in ${AUTO_PASS_SECONDS}s) · Available: ${formatMoney(data.player.money)}`;
+      
+      // Countdown auto-pass: guarantees the auction can never hang on the human
+      let remaining = AUTO_PASS_SECONDS;
+      this.countdownTimer = setInterval(() => {
+        remaining--;
+        if (remaining <= 0) {
+          this.clearTimers();
+          // Only pass if it is still this human's turn
+          if (this.isActive && this.currentBidder?.id === data.player.id) {
+            this.pass();
+          }
+        } else if (this.isActive && this.currentBidder?.id === data.player.id) {
+          this.bidderMoney.textContent = `⏰ YOUR TURN — bid or pass (auto-pass in ${remaining}s) · Available: ${formatMoney(data.player.money)}`;
+        }
+      }, 1000);
     }
+  }
+
+  clearTimers() {
+    if (this.aiTurnTimer) { clearTimeout(this.aiTurnTimer); this.aiTurnTimer = null; }
+    if (this.countdownTimer) { clearInterval(this.countdownTimer); this.countdownTimer = null; }
   }
 
   onBidPlaced(data) {
@@ -172,6 +204,8 @@ export class AuctionModal {
 
   onAuctionEnded(data) {
     this.isActive = false;
+    this.clearTimers();
+    this.bidderName?.classList.remove('your-turn');
     
     if (data.winner) {
       const tokenInfo = TOKENS[data.winner.token];
@@ -196,9 +230,9 @@ export class AuctionModal {
     const maxWillingToPay = this.getAIMaxBid(player, space);
     
     if (this.currentBid < maxWillingToPay && player.canAfford(this.currentBid + 10)) {
-      // AI bids
+      // AI bids - use meaningful increments so auctions resolve quickly
       const bid = Math.min(
-        this.currentBid + Math.floor(Math.random() * 20) + 1,
+        this.currentBid + Math.floor(Math.random() * 40) + 10,
         maxWillingToPay,
         player.money
       );
@@ -266,6 +300,7 @@ export class AuctionModal {
   }
 
   hide() {
+    this.clearTimers();
     this.modal.classList.add('hidden');
     this.isActive = false;
   }
