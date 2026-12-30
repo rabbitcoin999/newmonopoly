@@ -973,6 +973,65 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   cursor: not-allowed;
 }
 
+/* Debt / Bankruptcy Modal */
+.debt-content {
+  width: min(420px, calc(100vw - 16px));
+}
+
+.debt-message {
+  font-size: 1.15rem;
+  font-weight: bold;
+  color: #fbbf24;
+  margin-bottom: 10px;
+}
+
+.debt-details {
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.debt-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 3px 0;
+  color: #ccc;
+}
+
+.debt-row.outcome {
+  margin-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.15);
+  padding-top: 8px;
+  font-weight: bold;
+}
+
+.debt-row.outcome.ok { color: #4ade80; }
+.debt-row.outcome.bad { color: #f87171; }
+
+.debt-hint {
+  font-size: 0.85rem;
+  color: #888;
+  line-height: 1.4;
+}
+
+.debt-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.debt-options button {
+  padding: 12px 20px;
+  font-size: 1rem;
+}
+
+.debt-options button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* Property Info Tooltip */
 .property-tooltip {
   position: absolute;
@@ -1466,6 +1525,9 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   .auction-ai-status { grid-column: 2; grid-row: 3; align-self: end; margin-top: 8px; }
 
   .jail-content { width: min(480px, calc(100vw - 16px)); padding: 12px 16px; }
+  .debt-content { width: min(480px, calc(100vw - 16px)); padding: 12px 16px; }
+  .debt-options { margin-top: 8px; gap: 6px; }
+  .debt-options button { padding: 8px 12px; }
   .jail-icon { display: none; }
   .jail-options { margin-top: 8px; gap: 6px; }
   .jail-options button { padding: 8px 12px; }

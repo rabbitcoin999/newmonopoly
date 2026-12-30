@@ -35,6 +35,10 @@ export class HUD {
     eventBus.on('player:sentToJail', (data) => this.showMessage(`${data.player.name} was sent to Jail!`));
     eventBus.on('rent:paid', (data) => this.showMessage(`${data.payer.name} paid $${data.amount} rent to ${data.owner.name}`));
     eventBus.on('tax:paid', (data) => this.showMessage(`${data.player.name} paid ${formatMoney(data.amount)} in taxes`));
+    eventBus.on('player:bankrupt', (data) => {
+      const to = data.creditor ? ` Property goes to ${data.creditor.name}.` : ' Assets return to the bank.';
+      this.showMessage(`💀 ${data.player.name} is bankrupt!${to}`, 4000);
+    });
   }
 
   onGameStarted(data) {

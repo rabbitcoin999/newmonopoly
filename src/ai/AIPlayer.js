@@ -171,7 +171,7 @@ export class AIPlayer {
         return;
       }
 
-      if (prop.houses < 5 && this.gameState.propertyManager.canAddHouse(prop.position)) {
+      if (prop.houses < 5 && this.gameState.propertyManager.canBuildHouseEvenly(prop.position, this.player.id)) {
         const cost = space.houseCost;
         if (this.player.money - cost >= this.getMinReserve()) {
           buildTargets.push({

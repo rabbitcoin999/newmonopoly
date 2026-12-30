@@ -19,6 +19,7 @@ import { TradeModal } from '../ui/TradeModal.js';
 import { PlayerSelectModal } from '../ui/PlayerSelectModal.js';
 import { PropertyPanel } from '../ui/PropertyPanel.js';
 import { JailModal } from '../ui/JailModal.js';
+import { DebtModal } from '../ui/DebtModal.js';
 import { SaveModal } from '../ui/SaveModal.js';
 import { SoundSettings } from '../ui/SoundSettings.js';
 import { audioManager } from '../audio/AudioManager.js';
@@ -77,6 +78,10 @@ export class GameController {
     
     // Listen for jail decisions
     eventBus.on('ui:jailDecision', (data) => this.handleJailDecision(data));
+    
+    // Resume the turn after a human settles a debt (the current player may
+    // be an AI whose end-turn was blocked, or the debtor themselves)
+    eventBus.on('debt:resolved', () => this.onDebtResolved());
     
     // Listen for property management actions
     eventBus.on('ui:buildHouse', (data) => this.handleBuildHouse(data.position));
@@ -148,6 +153,7 @@ export class GameController {
     this.playerSelectModal = new PlayerSelectModal();
     this.propertyPanel = new PropertyPanel();
     this.jailModal = new JailModal();
+    this.debtModal = new DebtModal(() => this.gameState);
     this.soundSettings = new SoundSettings();
   }
 
@@ -589,12 +595,37 @@ export class GameController {
   scheduleAIEndTurn() {
     const { currentPlayerIndex, turnNumber } = this.gameState;
     clearTimeout(this.aiEndTurnTimer);
-    this.aiEndTurnTimer = setTimeout(() => {
-      if (this.gameState.currentPlayerIndex === currentPlayerIndex &&
-          this.gameState.turnNumber === turnNumber) {
-        this.handleEndTurn();
-      }
+    this.aiEndTurnTimer = setTimeout(async () => {
+      if (this.gameState.currentPlayerIndex !== currentPlayerIndex ||
+          this.gameState.turnNumber !== turnNumber) return;
+      // AI builds houses on monopolies before ending its turn
+      await this.runAIBuildPhase();
+      if (this.gameState.currentPlayerIndex !== currentPlayerIndex ||
+          this.gameState.turnNumber !== turnNumber) return;
+      this.handleEndTurn();
     }, 1000);
+  }
+
+  // AI builds houses per its difficulty strategy (buyHouse enforces the
+  // even-build rule and affordability, so invalid picks are safely rejected)
+  async runAIBuildPhase() {
+    const player = this.gameState.getCurrentPlayer();
+    if (!player.isAI()) return;
+    const ai = this.aiPlayers.get(player.id);
+    if (!ai) return;
+
+    const decision = ai.decideBuild();
+    if (decision.action !== 'build' || !Array.isArray(decision.positions)) return;
+
+    for (const position of decision.positions) {
+      await delay(400);
+      if (this.gameState.getCurrentPlayer() !== player) return;
+
+      const space = this.gameState.propertyManager.getSpaceData(position);
+      if (this.gameState.buyHouse(position)) {
+        this.hud.showMessage(`${player.name} built on ${space.name}`, 2000);
+      }
+    }
   }
 
   handleEndTurn() {
@@ -602,6 +633,7 @@ export class GameController {
     // Guard: only end the turn from POST_ROLL. Prevents duplicate triggers
     // (e.g., AI timeout + UI click) from skipping the next player's turn.
     if (this.gameState.turnPhase !== TURN_PHASES.POST_ROLL) return;
+    if (this.gameState.awaitingDebt) return; // debt modal must be resolved
     this.gameState.endTurn();
     this.startTurn();
   }
@@ -669,6 +701,16 @@ export class GameController {
   }
 
   // Property management (GameState returns true/false)
+  onDebtResolved() {
+    if (!this.gameState || this.gameState.phase === GAME_PHASES.GAME_OVER) return;
+    const player = this.gameState.getCurrentPlayer();
+    if (player.isAI()) {
+      this.scheduleAIEndTurn();
+    } else {
+      this.checkTurnComplete();
+    }
+  }
+
   handleBuildHouse(position) {
     const { name } = BOARD_SPACES[position];
     const ok = this.gameState.buyHouse(position);

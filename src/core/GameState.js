@@ -110,11 +110,20 @@ export class GameState {
       player.incrementJailTurns();
       
       if (player.jailTurns >= 3) {
-        // Must pay and leave after 3 turns
-        player.removeMoney(JAIL_BAIL);
-        player.leaveJail();
-        eventBus.emit('player:leftJail', { player, method: 'forced' });
-        this.movePlayer(player, roll.total);
+        // Must pay and leave after 3 turns (liquidate/bankrupt if needed)
+        const result = this.requestPayment(player, JAIL_BAIL, null, 'Forced jail bail');
+        if (result.pending) {
+          // Human must settle the debt modal first; leave jail when paid
+          this.pendingDebt.afterPay = () => {
+            player.leaveJail();
+            eventBus.emit('player:leftJail', { player, method: 'forced' });
+            this.movePlayer(player, roll.total);
+          };
+        } else {
+          player.leaveJail();
+          eventBus.emit('player:leftJail', { player, method: 'forced' });
+          this.movePlayer(player, roll.total);
+        }
       } else {
         // Still in jail
         eventBus.emit('player:stayInJail', { player, turnsRemaining: 3 - player.jailTurns });
@@ -267,22 +276,9 @@ export class GameState {
   // Pay rent to another player
   payRent(payer, ownerId, amount, space) {
     const owner = this.players[ownerId];
-    
-    if (payer.canAfford(amount)) {
-      payer.removeMoney(amount);
-      owner.addMoney(amount);
-      
-      eventBus.emit('rent:paid', { payer, owner, amount, space });
-      eventBus.emit('player:moneyChanged', { player: payer, amount: -amount, reason: `Rent to ${owner.name}` });
-      eventBus.emit('player:moneyChanged', { player: owner, amount: amount, reason: `Rent from ${payer.name}` });
-    } else {
-      // Cannot afford - bankruptcy logic will be in Phase 3
-      eventBus.emit('player:cannotAfford', { player: payer, amount, creditor: owner });
-      // For now, just take what they have
-      const paid = payer.money;
-      payer.removeMoney(paid);
-      owner.addMoney(paid);
-    }
+
+    eventBus.emit('rent:paid', { payer, owner, amount, space });
+    this.requestPayment(payer, amount, owner, `Rent for ${space.name}`);
   }
 
   // Buy property
@@ -388,13 +384,8 @@ export class GameState {
 
   // Handle tax
   handleTax(player, space) {
-    const amount = space.amount;
-    player.removeMoney(amount);
-    
-    eventBus.emit('tax:paid', { player, amount, space });
-    eventBus.emit('player:moneyChanged', { player, amount: -amount, reason: space.name });
-    
-    this.turnPhase = TURN_PHASES.POST_ROLL;
+    eventBus.emit('tax:paid', { player, amount: space.amount, space });
+    this.requestPayment(player, space.amount, null, space.name);
   }
 
   // Handle Chance card
@@ -466,10 +457,10 @@ export class GameState {
   executeMoneyCard(player, card) {
     if (card.amount > 0) {
       player.addMoney(card.amount);
+      eventBus.emit('player:moneyChanged', { player, amount: card.amount, reason: 'Card' });
     } else {
-      player.removeMoney(Math.abs(card.amount));
+      this.requestPayment(player, Math.abs(card.amount), null, 'Card');
     }
-    eventBus.emit('player:moneyChanged', { player, amount: card.amount, reason: 'Card' });
   }
 
   // Execute move to specific space card
@@ -533,38 +524,27 @@ export class GameState {
     });
     
     if (totalCost > 0) {
-      player.removeMoney(totalCost);
-      eventBus.emit('player:moneyChanged', { player, amount: -totalCost, reason: 'Repairs' });
+      this.requestPayment(player, totalCost, null, 'Repairs');
     }
   }
 
   // Execute collect from all players card
   executeCollectAllCard(player, card) {
     const otherPlayers = this.players.filter(p => p.id !== player.id && !p.isBankrupt);
-    let totalCollected = 0;
     
     otherPlayers.forEach(other => {
-      const amount = Math.min(card.amount, other.money);
-      other.removeMoney(amount);
-      totalCollected += amount;
+      // Each debtor pays what they can (auto-liquidating/bankrupting via requestPayment)
+      this.requestPayment(other, card.amount, player, `Card debt to ${player.name}`);
     });
-    
-    player.addMoney(totalCollected);
-    eventBus.emit('player:moneyChanged', { player, amount: totalCollected, reason: 'Collected from players' });
   }
 
   // Execute pay all players card
   executePayAllCard(player, card) {
     const otherPlayers = this.players.filter(p => p.id !== player.id && !p.isBankrupt);
-    const totalCost = card.amount * otherPlayers.length;
-    
-    player.removeMoney(totalCost);
-    
+
     otherPlayers.forEach(other => {
-      other.addMoney(card.amount);
+      this.requestPayment(player, card.amount, other, `Paid ${other.name}`);
     });
-    
-    eventBus.emit('player:moneyChanged', { player, amount: -totalCost, reason: 'Paid to players' });
   }
 
   // Find nearest utility from position
@@ -602,6 +582,9 @@ export class GameState {
 
   // End current player's turn
   endTurn() {
+    // A human's unresolved debt blocks the turn from ending
+    if (this.awaitingDebt) return;
+
     if (this.turnPhase !== TURN_PHASES.POST_ROLL) {
       // If rolled doubles and not in jail, can roll again
       if (this.lastDiceRoll?.isDoubles && !this.getCurrentPlayer().inJail) {
@@ -761,6 +744,140 @@ export class GameState {
     return potential >= amount;
   }
 
+  // Sell houses (evenly) and mortgage properties until player has >= target.
+  // Respects the even-sell rule; mortgaging a property requires 0 houses on it.
+  // Returns true if the target was reached.
+  liquidateAssets(player, target) {
+    let guard = 0;
+    while (player.money < target && guard++ < 300) {
+      const properties = this.propertyManager.getPlayerProperties(player.id);
+      let acted = false;
+
+      // 1. Sell houses - highest house cost first (fastest cash per house)
+      const withHouses = properties
+        .filter(p => p.houses > 0)
+        .map(p => ({ position: p.position, houseCost: BOARD_SPACES[p.position].houseCost || 0 }))
+        .sort((a, b) => b.houseCost - a.houseCost);
+
+      for (const prop of withHouses) {
+        if (this.propertyManager.removeHouse(prop.position)) {
+          const space = BOARD_SPACES[prop.position];
+          player.addMoney(Math.floor(space.houseCost / 2));
+          eventBus.emit('player:moneyChanged', {
+            player, amount: Math.floor(space.houseCost / 2),
+            reason: `Forced sale - house on ${space.name}`
+          });
+          acted = true;
+          break;
+        }
+      }
+      if (acted) continue;
+
+      // 2. Mortgage properties - lowest mortgage value first (keep the good stuff)
+      const mortgageable = properties
+        .filter(p => !p.mortgaged)
+        .map(p => ({ position: p.position, value: BOARD_SPACES[p.position].mortgage || 0 }))
+        .sort((a, b) => a.value - b.value);
+
+      if (mortgageable.length === 0) break; // Nothing left to sell
+
+      const prop = mortgageable[0];
+      const space = BOARD_SPACES[prop.position];
+      this.propertyManager.mortgage(prop.position);
+      player.addMoney(space.mortgage);
+      eventBus.emit('property:mortgaged', { position: prop.position, player });
+      eventBus.emit('player:moneyChanged', {
+        player, amount: space.mortgage, reason: `Mortgaged ${space.name}`
+      });
+    }
+
+    return player.money >= target;
+  }
+
+  // Central payment entry point. Handles liquidation and bankruptcy.
+  // creditor: player who receives the money (null = bank).
+  // Returns { paid: true } or { pending: true } (human must resolve debt UI)
+  // or { bankrupt: true } (AI went bankrupt mid-payment).
+  requestPayment(player, amount, creditor = null, reason = '') {
+    if (amount <= 0) return { paid: true };
+
+    if (player.money < amount) {
+      if (player.isAI()) {
+        // AI raises cash automatically
+        this.liquidateAssets(player, amount);
+        if (player.money < amount) {
+          // Still short - hand over everything and go bankrupt
+          if (creditor) creditor.addMoney(player.money);
+          this.declareBankruptcy(player, creditor);
+          return { bankrupt: true };
+        }
+      } else if (!this.canPlayerAfford(player, amount)) {
+        // Human cannot possibly raise enough - they may still manage assets
+        // and must eventually declare bankruptcy, but let the UI decide.
+      }
+    }
+
+    if (player.money >= amount) {
+      player.removeMoney(amount);
+      if (creditor) creditor.addMoney(amount);
+
+      eventBus.emit('player:moneyChanged', {
+        player, amount: -amount, reason
+      });
+      if (creditor) {
+        eventBus.emit('player:moneyChanged', {
+          player: creditor, amount, reason: `From ${player.name} (${reason})`
+        });
+      }
+      return { paid: true };
+    }
+
+    // Human owes more than they have - pause the turn until the debt
+    // modal resolves it (pay via asset sales, or declare bankruptcy).
+    this.pendingDebt = { player, amount, creditor, reason };
+    eventBus.emit('player:cannotAfford', { player, amount, creditor });
+    eventBus.emit('player:debt', { player, amount, creditor, reason });
+    return { pending: true };
+  }
+
+  // Human paid off the pending debt from the debt modal
+  resolveDebt() {
+    const debt = this.pendingDebt;
+    if (!debt) return false;
+    if (debt.player.money < debt.amount) return false;
+
+    this.pendingDebt = null;
+    debt.player.removeMoney(debt.amount);
+    if (debt.creditor) debt.creditor.addMoney(debt.amount);
+
+    eventBus.emit('player:moneyChanged', { player: debt.player, amount: -debt.amount, reason: debt.reason });
+    if (debt.creditor) {
+      eventBus.emit('player:moneyChanged', { player: debt.creditor, amount: debt.amount, reason: `From ${debt.player.name} (${debt.reason})` });
+    }
+    if (typeof debt.afterPay === 'function') debt.afterPay();
+    this.turnPhase = TURN_PHASES.POST_ROLL;
+    eventBus.emit('debt:resolved', { player: debt.player });
+    return true;
+  }
+
+  // Human declared bankruptcy from the debt modal
+  resolveDebtBankruptcy() {
+    const debt = this.pendingDebt;
+    if (!debt) return false;
+
+    this.pendingDebt = null;
+    if (debt.creditor) debt.creditor.addMoney(debt.player.money);
+    this.declareBankruptcy(debt.player, debt.creditor);
+    this.turnPhase = TURN_PHASES.POST_ROLL;
+    eventBus.emit('debt:resolved', { player: debt.player, bankrupt: true });
+    return true;
+  }
+
+  // Whether the current turn may end (blocked while a debt is unresolved)
+  get awaitingDebt() {
+    return !!this.pendingDebt;
+  }
+
   // Declare bankruptcy
   declareBankruptcy(player, creditor = null) {
     player.goBankrupt();
@@ -821,7 +938,13 @@ export class GameState {
       doublesCount: this.doublesCount,
       lastDiceRoll: this.lastDiceRoll,
       cardDeck: this.cardDeck.toJSON(),
-      propertyManager: this.propertyManager.toJSON()
+      propertyManager: this.propertyManager.toJSON(),
+      pendingDebt: this.pendingDebt ? {
+        player: this.pendingDebt.player.id,
+        creditor: this.pendingDebt.creditor?.id ?? null,
+        amount: this.pendingDebt.amount,
+        reason: this.pendingDebt.reason
+      } : null
     };
   }
 
@@ -836,6 +959,16 @@ export class GameState {
     this.lastDiceRoll = data.lastDiceRoll || null;
     if (data.cardDeck) this.cardDeck.fromJSON(data.cardDeck);
     this.propertyManager.fromJSON(data.propertyManager);
+    if (data.pendingDebt) {
+      const p = this.players.find(x => x.id === data.pendingDebt.player);
+      const c = data.pendingDebt.creditor ? this.players.find(x => x.id === data.pendingDebt.creditor) : null;
+      this.pendingDebt = {
+        player: p,
+        creditor: c,
+        amount: data.pendingDebt.amount,
+        reason: data.pendingDebt.reason
+      };
+    }
   }
 }
 
