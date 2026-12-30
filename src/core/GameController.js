@@ -81,7 +81,7 @@ export class GameController {
     
     // Resume the turn after a human settles a debt (the current player may
     // be an AI whose end-turn was blocked, or the debtor themselves)
-    eventBus.on('debt:resolved', () => this.onDebtResolved());
+    eventBus.on('debt:resolved', (data) => this.onDebtResolved(data));
 
     // Show the win screen when the game ends mid-turn (e.g. a bankruptcy
     // leaves one active player) - GameState emits this from checkWinCondition
@@ -578,6 +578,12 @@ export class GameController {
     if (this.isAnimating) return;
     
     const player = this.gameState.getCurrentPlayer();
+
+    // A bankrupt player can't take actions - move on immediately
+    if (player.isBankrupt) {
+      this.handleEndTurn();
+      return;
+    }
     
     if (this.gameState.turnPhase === TURN_PHASES.POST_ROLL) {
       if (this.gameState.lastDiceRoll?.isDoubles && !player.inJail) {
