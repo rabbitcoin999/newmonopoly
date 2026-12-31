@@ -19,14 +19,24 @@ export class Player {
     this.networkPlayerId = networkPlayerId; // For multiplayer - UUID from Supabase
   }
 
-  // Check if player is human
+  // Check if this seat is driven by the human sitting at THIS browser.
+  // Every browser marks its own seat human and the other human seats remote
+  // (see GameState.applyLocalSeat), so this is also "should this screen show
+  // prompts for this player".
   isHuman() {
     return this.type === PLAYER_TYPES.HUMAN;
   }
 
-  // Check if player is AI
+  // Check if this seat is a human playing from another browser: their decisions
+  // arrive over the network, so this screen must not decide for them
+  isRemote() {
+    return this.type === PLAYER_TYPES.REMOTE;
+  }
+
+  // Check if player is driven by an AI brain. Remote humans are NOT AI - the
+  // host must never play their turns for them.
   isAI() {
-    return this.type !== PLAYER_TYPES.HUMAN;
+    return this.type !== PLAYER_TYPES.HUMAN && this.type !== PLAYER_TYPES.REMOTE;
   }
 
   // Add money to player

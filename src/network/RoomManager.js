@@ -41,7 +41,7 @@ export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName
       .from('rooms')
       .select('id')
       .eq('code', roomCode)
-      .single();
+      .maybeSingle();
     
     if (!existing) break;
     attempts++;
@@ -112,7 +112,7 @@ export async function joinRoom(roomCode, { playerName, token } = {}) {
     .from('rooms')
     .select('*')
     .eq('code', roomCode.toUpperCase())
-    .single();
+    .maybeSingle();
   
   if (roomError || !room) {
     throw new Error('Room not found');

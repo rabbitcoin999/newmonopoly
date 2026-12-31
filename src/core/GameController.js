@@ -63,6 +63,10 @@ export class GameController {
     this.clientController = null;
     this.presenceManager = null;
     this.roomId = null;
+    this.localPlayerIndex = null; // seat this browser controls (null = all seats)
+    this.takenOverSeats = new Set(); // seats an AI took over after a disconnect
+    this.pendingEndTurn = false;
+    this.winScreenShown = false;
     
     this.init();
   }
@@ -87,12 +91,25 @@ export class GameController {
     // Listen for card acknowledgement
     eventBus.on('card:acknowledged', () => this.onCardAcknowledged());
     
-    // Listen for jail decisions
-    eventBus.on('ui:jailDecision', (data) => this.handleJailDecision(data));
+    // Listen for jail decisions (only when the local human is the one in jail;
+    // AI jail decisions call handleJailDecision directly)
+    eventBus.on('ui:jailDecision', (data) => {
+      const player = this.gameState?.getCurrentPlayer();
+      if (!player || !player.isHuman()) return;
+      this.handleJailDecision(data);
+    });
     
     // Resume the turn after a human settles a debt (the current player may
     // be an AI whose end-turn was blocked, or the debtor themselves)
     eventBus.on('debt:resolved', (data) => this.onDebtResolved(data));
+
+    // The debtor's own choices inside the debt modal. They go through here (not
+    // straight to GameState) so a multiplayer client sends them to the host.
+    eventBus.on('ui:payDebt', () => this.handlePayDebt());
+    eventBus.on('ui:autoSellDebt', () => this.handleAutoSellDebt());
+    eventBus.on('ui:debtBankruptcy', () => this.handleDebtBankruptcy());
+    eventBus.on('ui:mortgageForDebt', (data) => this.handleMortgageForDebt(data.position));
+    eventBus.on('ui:sellHouseForDebt', (data) => this.handleSellHouseForDebt(data.position));
 
     // Show the win screen when the game ends mid-turn (e.g. a bankruptcy
     // leaves one active player) - GameState emits this from checkWinCondition
@@ -168,7 +185,7 @@ export class GameController {
     this.hud = new HUD();
     this.hud.bindActions(
       () => this.handleUIDiceRoll(),
-      () => this.handleEndTurn(),
+      () => this.handleUIEndTurn(),
       () => this.openSaveModal()
     );
     
@@ -234,11 +251,29 @@ export class GameController {
     this.isHost = isHost;
     this.realtimeSync = realtimeSync;
     this.roomId = room.id;
+
+    // Only the host runs AI logic. On a client the auction dialog must not
+    // run its AI timers (it only mirrors the host's auction).
+    this.auctionModal.disableAILogic = !isHost;
+
+    // Trading is not synchronised across browsers yet - keep it out of
+    // online games so it cannot desync the two clients.
+    if (this.propertyPanel?.tradeBtn) {
+      this.propertyPanel.tradeBtn.disabled = true;
+      this.propertyPanel.tradeBtn.title = 'Trading is not available in online games yet';
+    }
     
     // Import network controllers
     const { HostController } = await import('../network/HostController.js');
     const { ClientController } = await import('../network/ClientController.js');
     const { PresenceManager } = await import('../network/PresenceManager.js');
+    const { getPlayerId } = await import('../network/SupabaseClient.js');
+    
+    // The seat this browser drives. Every screen promotes its own seat to
+    // HUMAN and leaves the others REMOTE, so player.isHuman() consistently
+    // means "this screen makes this player's decisions".
+    const localRoomPlayer = players.find(p => p.player_id === getPlayerId());
+    this.localPlayerIndex = localRoomPlayer ? localRoomPlayer.player_index : null;
     
     // Build the 3D world
     this.buildGameWorld();
@@ -249,7 +284,7 @@ export class GameController {
       .map(p => ({
         name: p.player_name,
         token: p.token,
-        type: p.is_ai ? 'ai_medium' : (p.is_host && isHost ? 'human' : 'remote'),
+        type: p.is_ai ? PLAYER_TYPES.AI_MEDIUM : PLAYER_TYPES.REMOTE,
         networkPlayerId: p.player_id
       }));
     
@@ -259,6 +294,7 @@ export class GameController {
     if (isHost) {
       // Host initializes the game
       this.gameState.initGame(playerConfigs);
+      this.gameState.applyLocalSeat(this.localPlayerIndex);
       
       // Set up presence manager
       this.presenceManager = new PresenceManager(room.id, realtimeSync);
@@ -276,6 +312,14 @@ export class GameController {
       
       // Broadcast initial state to clients
       this.hostController.startGame();
+
+      // initGame emitted turn:started before applyLocalSeat marked this
+      // browser's own seat HUMAN, so the HUD drew a disabled "X's Turn" panel.
+      // Re-emit now that the seat types are settled.
+      eventBus.emit('turn:started', {
+        player: this.gameState.getCurrentPlayer(),
+        turnNumber: this.gameState.turnNumber
+      });
       
       // Start first turn
       this.startTurn();
@@ -288,6 +332,9 @@ export class GameController {
         // Wait for initial state if not provided
         this.gameState.initGame(playerConfigs);
       }
+      // The state was serialised by the host, so its `type` fields describe the
+      // host's screen. Re-mark this browser's own seat as the local human.
+      this.gameState.applyLocalSeat(this.localPlayerIndex);
       
       // Set up client controller
       this.clientController = new ClientController(room.id, realtimeSync);
@@ -310,6 +357,106 @@ export class GameController {
     }
     
     console.log(`Multiplayer game started as ${isHost ? 'HOST' : 'CLIENT'}`);
+  }
+
+  /**
+   * Push the current state to clients right now (host only, multiplayer only).
+   * GameState events already carry most snapshots, but a few decisions change
+   * the turn phase without emitting anything - call this after those.
+   */
+  broadcastStateIfHost() {
+    if (this.isMultiplayer && this.isHost && this.hostController) {
+      this.hostController._broadcastStateUpdate();
+    }
+  }
+
+  /**
+   * Host: hand a disconnected human's seat to an AI brain after the grace
+   * period. The seat becomes a real AI player (so every rule that checks
+   * isAI() - buying, jail, debt, auctions - starts working for it), and if it
+   * was mid-turn the AI picks the turn up from wherever it stopped.
+   * @param {number} playerIndex seat index
+   */
+  takeOverSeat(playerIndex) {
+    const gs = this.gameState;
+    const player = gs?.players[playerIndex];
+    if (!player || player.isBankrupt || player.isAI()) return;
+    if (gs.phase === GAME_PHASES.GAME_OVER) return;
+
+    console.log(`AI taking over seat ${playerIndex} (${player.name})`);
+    player.type = PLAYER_TYPES.AI_MEDIUM;
+    this.takenOverSeats.add(playerIndex);
+    if (!this.aiPlayers.has(player.id)) {
+      this.aiPlayers.set(player.id, new AIPlayer(player, gs));
+    }
+    this.hud?.renderAllPlayers?.();
+
+    // Settle any debt this seat still owes (the modal was theirs, and they
+    // are gone). A human's debt may sit in front of it; leave that alone.
+    let guard = 0;
+    while (guard++ < 20 && gs.phase === GAME_PHASES.PLAYING) {
+      const debt = gs.pendingDebt;
+      if (!debt || debt.player.id !== player.id || !player.isAI()) break;
+      if (gs.canPlayerAfford(player, debt.amount)) {
+        gs.liquidateAssets(player, debt.amount);
+      }
+      if (player.money >= debt.amount) {
+        gs.resolveDebt();
+      } else {
+        gs.resolveDebtBankruptcy();
+      }
+    }
+
+    // Resume the turn if the game is still waiting on this seat
+    if (gs.phase === GAME_PHASES.PLAYING && gs.currentPlayerIndex === playerIndex &&
+        !player.isBankrupt) {
+      const debt = gs.pendingDebt;
+      const blockedByOwnDebt = debt && debt.player.id === player.id;
+      if (!blockedByOwnDebt) {
+        if (gs.turnPhase === TURN_PHASES.PRE_ROLL) {
+          if (player.inJail) this.handleJailTurn(player);
+          else this.playAITurn();
+        } else if (gs.turnPhase === TURN_PHASES.ACTION) {
+          this.handleAIDecision();
+        } else if (gs.turnPhase === TURN_PHASES.POST_ROLL) {
+          this.checkTurnComplete();
+        } else if (gs.turnPhase === TURN_PHASES.AUCTION && gs.auction?.isActive) {
+          const bidder = gs.auction.getNextBidder();
+          if (bidder && bidder.id === playerIndex) {
+            // Re-broadcast the turn so the host's auction dialog runs its AI
+            // timer for the seat that just became AI
+            eventBus.emit('auction:turn', {
+              player: bidder,
+              currentBid: gs.auction.currentBid,
+              position: gs.auction.propertyPosition
+            });
+          }
+        }
+      }
+    }
+
+    this.broadcastStateIfHost();
+  }
+
+  /**
+   * Host: give a seat back to its human after they reconnect. Only seats that
+   * were actually taken over are restored - AI players created in the lobby
+   * stay AI.
+   * @param {number} playerIndex seat index
+   */
+  restoreSeat(playerIndex) {
+    const gs = this.gameState;
+    const player = gs?.players[playerIndex];
+    if (!player || !this.takenOverSeats.has(playerIndex)) return;
+
+    console.log(`Returning seat ${playerIndex} (${player.name}) to its human`);
+    this.takenOverSeats.delete(playerIndex);
+    player.type = playerIndex === this.localPlayerIndex
+      ? PLAYER_TYPES.HUMAN
+      : PLAYER_TYPES.REMOTE;
+    this.aiPlayers.delete(player.id);
+    this.hud?.renderAllPlayers?.();
+    this.broadcastStateIfHost();
   }
 
   /**
@@ -503,35 +650,50 @@ export class GameController {
       const ai = this.aiPlayers.get(player.id);
       if (ai) {
         setTimeout(() => {
+          // Seat may have been restored to its human while we waited
+          if (!player.isAI() || this.gameState.getCurrentPlayer() !== player) return;
           const decision = ai.makeDecision('jail');
           this.handleJailDecision(decision);
         }, 1000);
       }
-    } else {
-      // Show jail modal for human player
+    } else if (player.isHuman()) {
+      // Show jail modal for the human at this browser
       this.jailModal.show(player);
+    } else {
+      // Remote human decides on their own screen
+      this.jailModal.hide?.();
     }
   }
 
   async playAITurn() {
     const player = this.gameState.getCurrentPlayer();
+    if (!player.isAI()) return;
     
     // Wait a moment for visual feedback
     await delay(1000);
+
+    // Let any move animation on this screen finish first (max ~7.5s; the
+    // animation watchdog force-finishes it at 6s)
+    let guard = 0;
+    while (this.isAnimating && guard++ < 30) {
+      await delay(250);
+    }
     
     // Never roll on a human's behalf if the turn changed while waiting
-    if (this.gameState.getCurrentPlayer() !== player) return;
+    if (this.gameState.getCurrentPlayer() !== player || !player.isAI()) return;
     // Never roll while an unresolved debt modal is open
     if (this.gameState.awaitingDebt) return;
+    // Another path may already have rolled (or the turn moved on)
+    if (this.gameState.turnPhase !== TURN_PHASES.PRE_ROLL) return;
     
     // AI rolls dice
     this.handleRollDice();
   }
 
-  // UI-triggered roll: only the current human player may roll
+  // UI-triggered roll: only the current human player at THIS browser may roll
   handleUIDiceRoll() {
     const player = this.gameState.getCurrentPlayer();
-    if (player.isAI()) return;
+    if (!player.isHuman()) return;
     
     // In multiplayer as a client, send action to host instead of executing locally
     if (this.isMultiplayer && !this.isHost) {
@@ -610,6 +772,9 @@ export class GameController {
       if (this.gameState.lastDiceRoll?.isDoubles && !player.inJail && !player.isBankrupt) {
         this.hud.showMessage('Doubles! Roll again!');
         this.gameState.turnPhase = TURN_PHASES.PRE_ROLL;
+        // Phase changes normally emit no event; tell the host to broadcast
+        // this one so the remote player over there gets a Roll Dice button
+        eventBus.emit('turn:extraRoll', { player });
         
         if (player.isAI()) {
           this.playAITurn();
@@ -633,13 +798,33 @@ export class GameController {
       }
       // For human players, UI events will handle it
     }
+
+    // A remote player may have clicked End Turn while this screen was still
+    // animating the move; honour that request now that the move is done
+    if (this.pendingEndTurn) {
+      this.pendingEndTurn = false;
+      if (this.gameState.turnPhase === TURN_PHASES.POST_ROLL &&
+          !this.gameState.awaitingDebt && !player.isAI() && !player.isBankrupt) {
+        this.handleEndTurn();
+      }
+    }
+
+    // The landing events were emitted before the token finished walking, so
+    // the snapshot the clients got may still be mid-turn. Send the settled one.
+    this.broadcastStateIfHost();
   }
 
   async handleAIDecision() {
     const player = this.gameState.getCurrentPlayer();
+    if (!player.isAI()) return;
     const space = this.gameState.propertyManager.getSpaceData(player.position);
     
     await delay(500);
+
+    // Turn may have moved on, the seat may have been restored, or the
+    // decision may already be settled
+    if (this.gameState.getCurrentPlayer() !== player || !player.isAI()) return;
+    if (this.gameState.turnPhase !== TURN_PHASES.ACTION) return;
     
     // Simple AI: buy if can afford
     if (space.price && player.canAfford(space.price)) {
@@ -761,6 +946,7 @@ export class GameController {
     if (this.gameState.turnPhase === TURN_PHASES.POST_ROLL) {
       if (this.gameState.lastDiceRoll?.isDoubles && !player.inJail && !player.isBankrupt) {
         this.gameState.turnPhase = TURN_PHASES.PRE_ROLL;
+        eventBus.emit('turn:extraRoll', { player });
 
         if (player.isAI()) {
           this.playAITurn();
@@ -778,6 +964,9 @@ export class GameController {
         }
       }
     }
+
+    // Always leave the clients with the settled snapshot (phase included)
+    this.broadcastStateIfHost();
   }
 
   scheduleAIEndTurn() {
@@ -786,10 +975,13 @@ export class GameController {
     this.aiEndTurnTimer = setTimeout(async () => {
       if (this.gameState.currentPlayerIndex !== currentPlayerIndex ||
           this.gameState.turnNumber !== turnNumber) return;
+      const current = this.gameState.getCurrentPlayer();
+      if (!current || !current.isAI()) return; // seat was handed back to its human
       // AI builds houses on monopolies before ending its turn
       await this.runAIBuildPhase();
       if (this.gameState.currentPlayerIndex !== currentPlayerIndex ||
           this.gameState.turnNumber !== turnNumber) return;
+      if (!current.isAI()) return;
       this.handleEndTurn();
     }, 1000);
   }
@@ -807,7 +999,7 @@ export class GameController {
 
     for (const position of decision.positions) {
       await delay(400);
-      if (this.gameState.getCurrentPlayer() !== player) return;
+      if (this.gameState.getCurrentPlayer() !== player || !player.isAI()) return;
 
       const space = this.gameState.propertyManager.getSpaceData(position);
       if (this.gameState.buyHouse(position)) {
@@ -816,8 +1008,74 @@ export class GameController {
     }
   }
 
+  /**
+   * Settle a debt with cash. The client asks the host; playing solo the local
+   * state is the real one, so it resolves immediately.
+   */
+  handlePayDebt() {
+    if (this.isMultiplayer && !this.isHost) {
+      this.clientController?.sendAction('PAY_DEBT');
+      return;
+    }
+    this.gameState?.resolveDebt();
+  }
+
+  // Sell houses / mortgage just enough to cover the debt
+  handleAutoSellDebt() {
+    const debt = this.gameState?.pendingDebt;
+    if (!debt) return;
+    if (this.isMultiplayer && !this.isHost) {
+      this.clientController?.sendAction('AUTO_SELL_ASSETS');
+      return;
+    }
+    this.gameState.liquidateAssets(debt.player, debt.amount);
+  }
+
+  // Give up the game: GameState hands everything over and eliminates the player
+  handleDebtBankruptcy() {
+    if (this.isMultiplayer && !this.isHost) {
+      this.clientController?.sendAction('DECLARE_BANKRUPTCY');
+      return;
+    }
+    this.gameState?.resolveDebtBankruptcy();
+  }
+
+  // Raise cash from one property while the debt modal is open
+  handleMortgageForDebt(position) {
+    if (this.isMultiplayer && !this.isHost) {
+      this.clientController?.sendAction('MORTGAGE_FOR_DEBT', { position });
+      return;
+    }
+    const debt = this.gameState?.pendingDebt;
+    if (!debt) return;
+    this.gameState.mortgageProperty(position, debt.player);
+  }
+
+  handleSellHouseForDebt(position) {
+    if (this.isMultiplayer && !this.isHost) {
+      this.clientController?.sendAction('SELL_HOUSE_FOR_DEBT', { position });
+      return;
+    }
+    const debt = this.gameState?.pendingDebt;
+    if (!debt) return;
+    this.gameState.sellHouse(position, debt.player);
+  }
+
+  // HUD "End Turn" button: only the human whose turn it is at this browser
+  handleUIEndTurn() {
+    const player = this.gameState?.getCurrentPlayer();
+    if (!player || !player.isHuman()) return;
+    this.handleEndTurn();
+  }
+
   handleEndTurn() {
-    if (this.isAnimating) return;
+    if (this.isAnimating) {
+      // While this screen still animates a move, remember the request (a
+      // remote player has no way to see our animation) and apply it on
+      // completion. onMoveAnimationComplete() clears it either way.
+      if (this.isMultiplayer && this.isHost) this.pendingEndTurn = true;
+      return;
+    }
     // Guard: only end the turn from POST_ROLL. Prevents duplicate triggers
     // (e.g., AI timeout + UI click) from skipping the next player's turn.
     if (this.gameState.turnPhase !== TURN_PHASES.POST_ROLL) return;
@@ -843,9 +1101,10 @@ export class GameController {
       // AI ends its own turn after staying in jail
       this.scheduleAIEndTurn();
     } else {
-      // Show End Turn for human player
+      // Show End Turn for the human player (remote seats get the notice panel)
       this.hud.enableEndTurn();
     }
+    this.broadcastStateIfHost();
   }
   
   handleJailDecision(data) {
@@ -872,16 +1131,35 @@ export class GameController {
     switch (data.action) {
       case 'roll':
         // Roll for doubles
+        if (!player.inJail) break;
         this.gameState.turnPhase = TURN_PHASES.PRE_ROLL;
         this.handleRollDice();
         break;
         
       case 'pay':
-        // Pay $50 bail
-        if (player.money >= 50) {
-          player.removeMoney(50);
-          player.releaseFromJail();
+        // Pay $50 bail through GameState so its events fire (and the host
+        // broadcasts the new state to every client)
+        if (this.gameState.payJailBail()) {
           this.hud.showMessage(`${player.name} paid $50 bail`);
+          this.hud.updateCurrentPlayerDisplay();
+          this.hud.renderAllPlayers();
+          this.gameState.turnPhase = TURN_PHASES.PRE_ROLL;
+          
+          if (player.isAI()) {
+            this.playAITurn();
+          } else {
+            // Show roll button for the local human (remote seats get a notice)
+            this.hud.showActionPanel('Your Turn', this.hud.getPreRollButtons());
+          }
+        } else if (player.isHuman()) {
+          this.hud.showMessage('Not enough money to pay bail');
+        }
+        break;
+        
+      case 'use_card':
+        // Use Get Out of Jail card (also emits player:leftJail)
+        if (this.gameState.useJailCard()) {
+          this.hud.showMessage(`${player.name} used a Get Out of Jail card`);
           this.hud.updateCurrentPlayerDisplay();
           this.hud.renderAllPlayers();
           this.gameState.turnPhase = TURN_PHASES.PRE_ROLL;
@@ -894,25 +1172,11 @@ export class GameController {
           }
         }
         break;
-        
-      case 'use_card':
-        // Use Get Out of Jail card
-        if (player.getOutOfJailCards > 0) {
-          player.useGetOutOfJailCard();
-          player.releaseFromJail();
-          this.hud.showMessage(`${player.name} used a Get Out of Jail card`);
-          this.hud.renderAllPlayers();
-          this.gameState.turnPhase = TURN_PHASES.PRE_ROLL;
-          
-          if (player.isAI()) {
-            this.playAITurn();
-          } else {
-            // Show roll button for human player
-            this.hud.showActionPanel('Your Turn', this.hud.getPreRollButtons());
-          }
-        }
-        break;
     }
+
+    // The bail events already broadcast, but the HUD/phase settle just after
+    // them - send one final snapshot
+    this.broadcastStateIfHost();
   }
 
   // Property management (GameState returns true/false)

@@ -22,7 +22,9 @@ export class PropertyPopup {
   setupEventListeners() {
     // Show popup when landing on unowned property
     eventBus.on('property:unowned', (data) => {
-      if (!data.player.isAI()) {
+      // Only the human at this browser buys for themselves; a remote player's
+      // decision happens on their own screen
+      if (data.player.isHuman()) {
         this.show(data.space.position, data.player);
       }
     });

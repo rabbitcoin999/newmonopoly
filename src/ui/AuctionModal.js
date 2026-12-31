@@ -19,6 +19,7 @@ export class AuctionModal {
     this.aiTurnTimer = null;
     this.countdownTimer = null;
     this.hideTimer = null;
+    this.disableAILogic = false; // true on multiplayer clients: host drives AI
     
     this.setupEventListeners();
   }
@@ -151,19 +152,29 @@ export class AuctionModal {
     this.bidInput.value = minBid;
     this.bidInput.min = minBid;
     
-    // Show/hide controls based on human/AI
+    // Show/hide controls based on who is bidding: only the human at this
+    // browser bids here. An AI bids on this machine, a remote human bids from
+    // their own screen.
     this.clearTimers();
-    if (data.player.isAI()) {
+    if (!data.player.isHuman()) {
       this.bidBtn.classList.add('hidden');
       this.passBtn.classList.add('hidden');
       this.bidInput.parentElement.classList.add('hidden');
       this.aiStatus.classList.remove('hidden');
       this.bidderName.classList.remove('your-turn');
       
-      // AI makes decision after delay
-      this.aiTurnTimer = setTimeout(() => {
-        this.handleAITurn(data.player);
-      }, 700);
+      if (data.player.isAI()) {
+        this.aiStatus.innerHTML = '<span>AI is thinking...</span>';
+        // Only the host drives AI players; on a client this is a mirror
+        if (!this.disableAILogic) {
+          // AI makes decision after delay
+          this.aiTurnTimer = setTimeout(() => {
+            this.handleAITurn(data.player);
+          }, 700);
+        }
+      } else {
+        this.aiStatus.innerHTML = `<span>Waiting for ${data.player.name} to bid...</span>`;
+      }
     } else {
       this.bidBtn.classList.remove('hidden');
       this.passBtn.classList.remove('hidden');

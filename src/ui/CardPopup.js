@@ -65,8 +65,9 @@ export class CardPopup {
     // Show popup
     this.show();
     
-    // Auto-hide after delay for AI players
-    if (player.isAI()) {
+    // Auto-hide after delay for players who are not deciding at this screen
+    // (an AI, or a human on another browser - their own view shows the card)
+    if (!player.isHuman()) {
       this.autoHideTimer = setTimeout(() => this.hide(), 2000);
     }
   }

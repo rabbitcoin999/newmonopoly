@@ -23,6 +23,7 @@ export class DebtModal {
   constructor(getGameState) {
     this.getGameState = getGameState; // () => current GameState instance
     this.debt = null;
+    this.debtKey = null;
     this.isActive = false;
     this.selectedGroup = null;  // currently shown color group (pagination)
     this.confirming = false;    // two-step bankruptcy confirmation
@@ -106,10 +107,21 @@ export class DebtModal {
   }
 
   show(debt) {
+    // Only the person who owes the money decides how to pay it. In multiplayer
+    // a remote player's debt is answered on their own screen.
+    if (debt?.player && !debt.player.isHuman()) return;
+
+    // A client re-shows the modal on every incoming snapshot while the same
+    // debt is open. Keep the player's tab and confirmation state in that case.
+    const debtKey = `${debt?.player?.id}:${debt?.amount}:${debt?.reason ?? ''}:${debt?.creditor?.id ?? 'bank'}`;
+    const isSameDebt = this.isActive && this.debt && this.debtKey === debtKey;
     this.debt = debt;
+    this.debtKey = debtKey;
     this.isActive = true;
-    this.selectedGroup = null;
-    this.resetConfirm();
+    if (!isSameDebt) {
+      this.selectedGroup = null;
+      this.resetConfirm();
+    }
 
     const gs = this.gameState;
     // Manual management only makes sense if the debt is still raisable;
@@ -130,6 +142,7 @@ export class DebtModal {
     this.modal.classList.add('hidden');
     this.isActive = false;
     this.debt = null;
+    this.debtKey = null;
     this.resetConfirm();
   }
 
@@ -243,7 +256,8 @@ export class DebtModal {
           : `Sell one house for ${formatMoney(sellValue)}`)
         : (prop.houses === 0 ? 'No houses to sell' : 'Houses must be sold evenly across the color group');
       sellBtn.addEventListener('click', () => {
-        if (gs.sellHouse(position, player)) this.refresh();
+        eventBus.emit('ui:sellHouseForDebt', { position });
+        this.refresh();
       });
       actions.appendChild(sellBtn);
     }
@@ -260,7 +274,10 @@ export class DebtModal {
         ? 'Sell all buildings in this color group first'
         : `Mortgage for ${formatMoney(mortgageValue)}`);
     mortgageBtn.addEventListener('click', () => {
-      if (gs.mortgageProperty(position, player)) this.refresh();
+      // Route through GameController so multiplayer clients send it to the
+      // host instead of mutating their local (read-only) state copy.
+      eventBus.emit('ui:mortgageForDebt', { position });
+      this.refresh();
     });
     actions.appendChild(mortgageBtn);
 
@@ -271,29 +288,25 @@ export class DebtModal {
 
   onPay() {
     if (!this.debt) return;
-    const gs = this.gameState;
-    if (!gs) return;
     const player = this.debt.player;
     if (player.money < this.debt.amount) return; // guarded by the disabled button
 
     this.hide();
-    gs.resolveDebt();
+    // GameController performs the payment (or asks the host to, when we are a
+    // multiplayer client) and emits debt:resolved, which closes this modal.
+    eventBus.emit('ui:payDebt');
   }
 
   // Keep the existing automatic liquidation as a one-click shortcut
   onAutoSell() {
     if (!this.debt) return;
-    const gs = this.gameState;
-    if (!gs) return;
-    gs.liquidateAssets(this.debt.player, this.debt.amount);
+    eventBus.emit('ui:autoSellDebt');
     this.refresh();
   }
 
   // Bankruptcy is destructive, so it needs an explicit confirmation step
   onBankrupt() {
     if (!this.debt) return;
-    const gs = this.gameState;
-    if (!gs) return;
 
     if (!this.confirming) {
       this.confirming = true;
@@ -305,7 +318,7 @@ export class DebtModal {
 
     this.resetConfirm();
     this.hide();
-    gs.resolveDebtBankruptcy();
+    eventBus.emit('ui:debtBankruptcy');
   }
 
   resetConfirm() {

@@ -1,7 +1,8 @@
 // Host Controller - Authoritative game state management for multiplayer host
 import { getPlayerId } from './SupabaseClient.js';
 import { saveGameState } from './RoomManager.js';
-import { PLAYER_TYPES, CONNECTION_STATUS } from '../utils/Constants.js';
+import { PLAYER_TYPES, CONNECTION_STATUS, TURN_PHASES, GAME_PHASES } from '../utils/Constants.js';
+import { BOARD_SPACES } from '../core/Board.js';
 import EventBus from '../utils/EventBus.js';
 
 /**
@@ -23,7 +24,11 @@ export class HostController {
     this.aiPlayers = new Map(); // Map player indices to AI instances for takeover
     this.pendingActions = [];
     this.isProcessingAction = false;
+    this.saveTimer = null; // throttles the crash-recovery database writes
   }
+
+  // How often the host may write a snapshot to the database
+  static SAVE_THROTTLE_MS = 5000;
 
   /**
    * Initialize the host controller with game instances
@@ -63,29 +68,20 @@ export class HostController {
    * Set up listeners for game events that should trigger state broadcasts
    */
   _setupGameEventListeners() {
-    // Key game events that change state (using colon notation like the game uses)
+    // Events that change the snapshot or open a dialog a client has to mirror.
+    // Names must match what GameState/Auction actually emit.
     const broadcastEvents = [
-      'turn:started',
-      'turn:ended',
-      'dice:rolled',
-      'player:moved',
-      'player:landed',
-      'player:sentToJail',
-      'player:leftJail',
-      'player:passedGo',
-      'player:moneyChanged',
-      'player:bankrupt',
-      'property:purchased',
-      'property:unowned',
-      'auction:started',
-      'auction:bid',
-      'auction:pass',
-      'auction:ended',
-      'house:purchased',
-      'house:sold',
-      'property:mortgaged',
-      'property:unmortgaged',
-      'card:drawn',
+      'turn:started', 'turn:ended', 'turn:extraRoll',
+      'dice:rolled', 'player:moved', 'player:landed',
+      'player:sentToJail', 'player:leftJail', 'player:stayInJail', 'player:threeDoubles',
+      'player:passedGo', 'player:moneyChanged', 'player:bankrupt',
+      'player:debt', 'debt:resolved',
+      'property:unowned', 'property:bought', 'property:declined',
+      'property:mortgaged', 'property:unmortgaged', 'house:built', 'house:sold',
+      'auction:started', 'auction:turn', 'auction:bid', 'auction:pass', 'auction:ended',
+      'rent:paid', 'tax:paid', 'card:drawn',
+      'trade:created', 'trade:submitted', 'trade:accepted', 'trade:rejected',
+      'trade:executed', 'trade:cancelled',
       'game:over'
     ];
     
@@ -113,25 +109,15 @@ export class HostController {
     this.isProcessingAction = true;
     
     try {
-      // Validate the action
+      // Identify the sender and check the action is legal right now
       const playerIndex = this.playerIdToIndex.get(playerId);
       if (playerIndex === undefined) {
         console.warn('Unknown player ID:', playerId);
         return;
       }
       
-      // Check if it's this player's turn (for turn-based actions)
-      const currentPlayerIndex = this.gameState.currentPlayerIndex;
-      const isTurnAction = ['ROLL_DICE', 'END_TURN', 'BUY_PROPERTY', 'AUCTION', 
-                           'PAY_JAIL_FINE', 'USE_JAIL_CARD', 'ROLL_FOR_JAIL'].includes(type);
-      
-      if (isTurnAction && playerIndex !== currentPlayerIndex) {
-        console.warn('Not player\'s turn:', playerIndex, 'current:', currentPlayerIndex);
-        return;
-      }
-      
-      // Execute the action
-      await this._executeAction(type, playerIndex, data);
+      // Execute the action (validates again inside)
+      await this._executeAction(type, playerIndex, data ?? {});
       
     } finally {
       this.isProcessingAction = false;
@@ -145,11 +131,102 @@ export class HostController {
   }
 
   /**
+   * Check whether a network action is legal right now for the seat that sent
+   * it. The host is the referee: clients only do a cheap local check, so every
+   * rule that matters (whose turn, can they afford it, is it their debt or
+   * their bid) is enforced here.
+   */
+  _validateAction(type, playerIndex, data = {}) {
+    const gs = this.gameState;
+    const gc = this.gameController;
+    if (!gs || !gc) return false;
+
+    const player = gs.players[playerIndex];
+    if (!player || player.isBankrupt) return false;
+
+    const isTurn = playerIndex === gs.currentPlayerIndex;
+    const debt = gs.pendingDebt;
+    const isDebtor = !!debt && debt.player.id === playerIndex;
+    const auction = gs.auction;
+    const isAuctionBidder = auction?.isActive === true &&
+      auction.getNextBidder()?.id === playerIndex;
+    const position = data.position;
+
+    switch (type) {
+      case 'ROLL_DICE':
+        return isTurn && gs.turnPhase === TURN_PHASES.PRE_ROLL &&
+               !player.inJail && !gs.awaitingDebt && !gc.isAnimating;
+
+      case 'END_TURN':
+        return isTurn && gs.turnPhase === TURN_PHASES.POST_ROLL &&
+               !gs.awaitingDebt;
+
+      case 'BUY_PROPERTY':
+      case 'AUCTION': {
+        if (!isTurn || gs.turnPhase !== TURN_PHASES.ACTION) return false;
+        const prop = gs.propertyManager.getProperty(player.position);
+        const space = BOARD_SPACES[player.position];
+        return !!prop && prop.owner == null && !!space?.price;
+      }
+
+      case 'BID': {
+        const amount = Number(data.amount);
+        return isAuctionBidder && Number.isInteger(amount) &&
+               amount > auction.currentBid && player.canAfford(amount);
+      }
+
+      case 'PASS_AUCTION':
+        return isAuctionBidder;
+
+      case 'PAY_JAIL_FINE':
+      case 'USE_JAIL_CARD':
+      case 'ROLL_FOR_JAIL':
+        return isTurn && player.inJail && gs.turnPhase === TURN_PHASES.PRE_ROLL &&
+               !gs.awaitingDebt;
+
+      // Debt modal choices: only the player who owes the front debt may answer
+      case 'PAY_DEBT':
+        return isDebtor && player.canAfford(debt.amount);
+
+      case 'AUTO_SELL_ASSETS':
+        return isDebtor;
+
+      case 'MORTGAGE_FOR_DEBT':
+      case 'SELL_HOUSE_FOR_DEBT':
+        return isDebtor && Number.isInteger(position) &&
+               gs.propertyManager.getProperty(position)?.owner === playerIndex;
+
+      case 'DECLARE_BANKRUPTCY':
+        return true; // an active player may always surrender
+
+      // Property management only on your own turn (the GameState helpers act
+      // on the current player, who is the sender because of this check)
+      case 'BUILD_HOUSE':
+      case 'SELL_HOUSE':
+      case 'MORTGAGE':
+      case 'UNMORTGAGE':
+        return isTurn && !gs.awaitingDebt && Number.isInteger(position);
+
+      case 'TRADE_PROPOSE':
+      case 'TRADE_ACCEPT':
+      case 'TRADE_REJECT':
+        return true;
+
+      default:
+        return false;
+    }
+  }
+
+  /**
    * Execute a validated game action
    */
-  async _executeAction(type, playerIndex, data) {
-    const player = this.gameState.players[playerIndex];
+  async _executeAction(type, playerIndex, data = {}) {
+    const player = this.gameState?.players[playerIndex];
     if (!player) return;
+    if (!this._validateAction(type, playerIndex, data)) {
+      console.warn('Host rejected invalid action:', type, 'from seat', playerIndex);
+      return;
+    }
     
     switch (type) {
       case 'ROLL_DICE':
@@ -169,9 +246,7 @@ export class HostController {
         break;
         
       case 'BID':
-        if (data.amount !== undefined) {
-          this.gameController.handleAuctionBid(playerIndex, data.amount);
-        }
+        this.gameController.handleAuctionBid(playerIndex, Number(data.amount));
         break;
         
       case 'PASS_AUCTION':
@@ -189,29 +264,37 @@ export class HostController {
       case 'ROLL_FOR_JAIL':
         this.gameController.handleJailDecision({ action: 'roll' });
         break;
+
+      case 'PAY_DEBT':
+        this.gameController.handlePayDebt();
+        break;
+
+      case 'AUTO_SELL_ASSETS':
+        this.gameController.handleAutoSellDebt();
+        break;
+
+      case 'MORTGAGE_FOR_DEBT':
+        this.gameController.handleMortgageForDebt(data.position);
+        break;
+
+      case 'SELL_HOUSE_FOR_DEBT':
+        this.gameController.handleSellHouseForDebt(data.position);
+        break;
         
       case 'BUILD_HOUSE':
-        if (data.position !== undefined) {
-          this.gameController.handleBuildHouse(data.position);
-        }
+        this.gameController.handleBuildHouse(data.position);
         break;
         
       case 'SELL_HOUSE':
-        if (data.position !== undefined) {
-          this.gameController.handleSellHouse(data.position);
-        }
+        this.gameController.handleSellHouse(data.position);
         break;
         
       case 'MORTGAGE':
-        if (data.position !== undefined) {
-          this.gameController.handleMortgage(data.position);
-        }
+        this.gameController.handleMortgage(data.position);
         break;
         
       case 'UNMORTGAGE':
-        if (data.position !== undefined) {
-          this.gameController.handleUnmortgage(data.position);
-        }
+        this.gameController.handleUnmortgage(data.position);
         break;
         
       case 'TRADE_PROPOSE':
@@ -233,16 +316,23 @@ export class HostController {
         }
         break;
         
-      case 'DECLARE_BANKRUPTCY':
-        // Bankruptcy is handled automatically by game state when player can't pay
-        // This is a voluntary surrender action
-        if (this.gameState && playerIndex !== undefined) {
-          const player = this.gameState.players[playerIndex];
-          if (player && !player.isBankrupt) {
-            this.gameState.handleBankruptcy(player, null);
+      case 'DECLARE_BANKRUPTCY': {
+        const gs = this.gameState;
+        const debt = gs.pendingDebt;
+        if (debt && debt.player.id === playerIndex) {
+          // Surrender from the debt modal: settles the debt queue properly
+          this.gameController.handleDebtBankruptcy();
+        } else {
+          // Voluntary surrender: hand everything to the bank and move on if
+          // it was this player's turn
+          gs.declareBankruptcy(player, null);
+          if (gs.currentPlayerIndex === playerIndex && gs.phase === GAME_PHASES.PLAYING) {
+            gs.turnPhase = TURN_PHASES.POST_ROLL;
+            this.gameController.handleEndTurn();
           }
         }
         break;
+      }
         
       default:
         console.warn('Unknown action type:', type);
@@ -250,72 +340,50 @@ export class HostController {
   }
 
   /**
-   * Broadcast current game state to all clients
+   * Broadcast current game state to all clients and keep a copy in the
+   * database for crash recovery. Realtime is what clients actually play from,
+   * so it goes out immediately; the database write is throttled because a
+   * single turn produces many of these events.
    */
   _broadcastStateUpdate() {
     if (!this.gameState) return;
     
     const serializedState = this.gameState.toJSON();
-    
-    // Broadcast to clients
     this.realtimeSync.broadcastState(serializedState);
     
-    // Also save to database periodically (every turn end)
-    // This provides crash recovery
-    saveGameState(this.roomId, serializedState).catch(err => {
-      console.warn('Failed to save game state:', err);
-    });
+    if (this.saveTimer) return; // a newer snapshot will be saved shortly
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      if (!this.gameState) return;
+      saveGameState(this.roomId, this.gameState.toJSON()).catch(err => {
+        console.warn('Failed to save game state:', err);
+      });
+    }, HostController.SAVE_THROTTLE_MS);
   }
 
   /**
-   * Set up AI to play for a disconnected player
+   * AI takes over a disconnected player's seat after the grace period.
+   * The GameController turns the seat into an AI player and resumes its turn.
    */
   _setupAITakeover(playerId, playerInfo) {
     const playerIndex = this.playerIdToIndex.get(playerId);
     if (playerIndex === undefined) return;
-    
-    console.log(`Setting up AI takeover for player ${playerIndex}`);
-    
-    // Import and create AI player dynamically
-    import('../ai/AIPlayer.js').then(({ AIPlayer }) => {
-      const player = this.gameState.players[playerIndex];
-      const ai = new AIPlayer(player, this.gameState);
-      this.aiPlayers.set(playerIndex, ai);
-      
-      // If it's this player's turn, have AI play
-      if (this.gameState.currentPlayerIndex === playerIndex) {
-        this._runAITurn(playerIndex);
-      }
-    });
+    if (!this.gameState) return;
+
+    console.log(`AI takeover for player ${playerIndex}`);
+    this.gameController.takeOverSeat(playerIndex);
   }
 
   /**
-   * Remove AI takeover when player reconnects
+   * Give the seat back to its human when they reconnect
    */
   _removeAITakeover(playerId) {
     const playerIndex = this.playerIdToIndex.get(playerId);
     if (playerIndex === undefined) return;
-    
-    console.log(`Removing AI takeover for player ${playerIndex}`);
-    this.aiPlayers.delete(playerIndex);
-  }
+    if (!this.gameState) return;
 
-  /**
-   * Run AI turn for a taken-over player
-   * Uses the same AI decision flow as regular AI turns
-   */
-  async _runAITurn(playerIndex) {
-    const ai = this.aiPlayers.get(playerIndex);
-    if (!ai) return;
-    
-    // The AI decisions are made via event-driven flow
-    // The GameController's AIController handles turn execution
-    // We just need to signal that the AI should take over for this turn
-    // The existing event-driven AI system will handle it
-    console.log(`AI takeover running turn for player ${playerIndex}`);
-    
-    // The turn will progress via normal game events
-    // AI decisions are made when the UI would normally prompt for action
+    console.log(`Removing AI takeover for player ${playerIndex}`);
+    this.gameController.restoreSeat(playerIndex);
   }
 
   /**

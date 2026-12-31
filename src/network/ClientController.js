@@ -1,7 +1,8 @@
 // Client Controller - Non-host client game state synchronization
 import { getPlayerId } from './SupabaseClient.js';
-import { PLAYER_TYPES } from '../utils/Constants.js';
 import EventBus from '../utils/EventBus.js';
+import { TURN_PHASES, GAME_PHASES } from '../utils/Constants.js';
+import { BOARD_SPACES } from '../core/Board.js';
 
 /**
  * ClientController runs on non-host clients and handles:
@@ -18,6 +19,10 @@ export class ClientController {
     this.gameController = null;
     this.renderer = null;
     this.localPlayerIndex = null;
+    // Which prompt this browser has already shown, so re-applying a snapshot
+    // does not reopen a dialog the player has answered
+    this.unownedPromptKey = null;
+    this.auctionKey = null;
   }
 
   /**
@@ -56,15 +61,7 @@ export class ClientController {
     console.log('Client received state update');
     
     // Update local game state
-    this.gameState.fromJSON(state);
-    
-    // Sync visuals (tokens, houses, HUD)
-    if (this.gameController) {
-      this.gameController.syncLoadedVisuals();
-    }
-    
-    // Update action panel based on turn state
-    this._updateUI();
+    this._loadState(state);
   }
 
   /**
@@ -76,49 +73,68 @@ export class ClientController {
     console.log('Client received game start');
     
     // Load initial state
+    this._loadState(state);
+    
+    // Trigger game start
+    EventBus.emit('gameStarted', { isMultiplayer: true });
+  }
+
+  /**
+   * Replace the local state with a snapshot from the host, then make this
+   * browser's own seat human again and redraw the parts of the UI that depend
+   * on who is on turn.
+   * @param {Object} state serialised GameState from the host
+   */
+  _loadState(state) {
     this.gameState.fromJSON(state);
+    
+    // The snapshot describes the host's screen (only the host's own seat is
+    // 'human'), so re-mark ours or this browser would render itself idle.
+    this.gameState.applyLocalSeat(this.localPlayerIndex);
     
     // Sync visuals (tokens, houses, HUD)
     if (this.gameController) {
       this.gameController.syncLoadedVisuals();
     }
     
-    // Trigger game start
-    EventBus.emit('gameStarted', { isMultiplayer: true });
-    
-    // Update UI
+    // Rebuild the action panel for whoever is on turn now
     this._updateUI();
+    
+    // Re-open any dialog that is waiting for an answer from this player
+    this._syncPendingPrompts();
+
+    // The host shows the win screen from its own game:over event; a client
+    // only learns about the end of the game from the snapshot's phase
+    if (this.gameState.phase === GAME_PHASES.GAME_OVER && this.gameController) {
+      const winner = this.gameState.players.find(p => !p.isBankrupt) || this.gameState.players[0];
+      if (winner) this.gameController.showWinScreen(winner);
+    }
   }
 
   /**
    * Update UI elements based on current state
    */
   _updateUI() {
-    const currentPlayer = this.gameState.currentPlayerIndex;
-    const isMyTurn = currentPlayer === this.localPlayerIndex;
+    const gc = this.gameController;
+    const hud = gc?.hud;
+    if (!hud) return;
     
-    // Update action panel buttons based on turn state
-    if (this.gameController && this.gameController.hud) {
-      const hud = this.gameController.hud;
-      
-      // Show appropriate action panel state
-      if (isMyTurn) {
-        hud.actionTitle.textContent = 'Your Turn';
-      } else {
-        const player = this.gameState.players[currentPlayer];
-        hud.actionTitle.textContent = player ? `${player.name}'s Turn` : 'Waiting...';
-      }
-      
-      // Enable/disable buttons based on turn ownership
-      const rollBtn = document.getElementById('roll-btn');
-      const endTurnBtn = document.getElementById('end-turn-btn');
-      
-      if (rollBtn) {
-        rollBtn.disabled = !isMyTurn || this.gameState.turnPhase !== 'PRE_ROLL';
-      }
-      if (endTurnBtn) {
-        endTurnBtn.disabled = !isMyTurn || this.gameState.turnPhase !== 'POST_ROLL';
-      }
+    const player = this.gameState.getCurrentPlayer();
+    hud.currentPlayer = player;
+    // HUD.renderTurnPanel decides whose turn it is: local human gets working
+    // buttons, an AI or a remote human gets a disabled "X's Turn" notice.
+    hud.renderTurnPanel(player, this.gameState.turnPhase);
+
+    // Property panel: only this browser's own seat, and only on its turn
+    // (the host only accepts property management from the current player)
+    const panel = gc.propertyPanel;
+    const local = this.localPlayerIndex === null ? null : this.gameState.players[this.localPlayerIndex];
+    const myTurn = !!local && this.gameState.currentPlayerIndex === this.localPlayerIndex && !local.isBankrupt;
+    if (panel) {
+      panel.currentPlayer = local;
+      if (panel.openBtn) panel.openBtn.disabled = !myTurn;
+      if (!myTurn) panel.hide?.();
+      panel.update?.();
     }
   }
 
@@ -138,25 +154,41 @@ export class ClientController {
   }
 
   /**
-   * Check if the client can send a particular action
+   * Check if the client can send a particular action. This is only a cheap
+   * local guard against obvious nonsense - the host validates everything
+   * again before executing it.
    */
   _canSendAction(actionType) {
+    if (!this.gameState) return false;
+    
     // Turn-based actions require it to be our turn
     const turnActions = ['ROLL_DICE', 'END_TURN', 'BUY_PROPERTY', 'AUCTION',
                          'PAY_JAIL_FINE', 'USE_JAIL_CARD', 'ROLL_FOR_JAIL'];
     
     if (turnActions.includes(actionType)) {
-      return this.localPlayerIndex === this.gameState.currentPlayerIndex;
+      return this.isLocalPlayerTurn();
     }
     
-    // Auction bids can be sent by any player during auction
+    // Auction: only the bidder whose turn it is may bid or pass
     if (actionType === 'BID' || actionType === 'PASS_AUCTION') {
-      return this.gameState.auctionState !== null;
+      const auction = this.gameState.auction;
+      return auction?.isActive === true &&
+             auction.getNextBidder()?.id === this.localPlayerIndex;
+    }
+
+    // Debt modal choices: only the player who owes the front debt
+    if (['PAY_DEBT', 'AUTO_SELL_ASSETS', 'MORTGAGE_FOR_DEBT', 'SELL_HOUSE_FOR_DEBT'].includes(actionType)) {
+      const debt = this.gameState.pendingDebts?.[0];
+      return !!debt && debt.player.id === this.localPlayerIndex;
     }
     
-    // Property management actions require owning the property
+    // Surrendering is always allowed while you are still in the game
+    if (actionType === 'DECLARE_BANKRUPTCY') {
+      return this.isLocalPlayerActive();
+    }
+    
+    // Property management: the host validates ownership, houses, even build, etc.
     if (['BUILD_HOUSE', 'SELL_HOUSE', 'MORTGAGE', 'UNMORTGAGE'].includes(actionType)) {
-      // Will be validated by host, but basic check here
       return true;
     }
     
@@ -259,12 +291,116 @@ export class ClientController {
   isLocalPlayerActive() {
     if (this.localPlayerIndex === null) return false;
     const player = this.gameState?.players[this.localPlayerIndex];
-    return player && !player.bankrupt;
+    return !!player && !player.isBankrupt;
   }
 
   /**
    * Cleanup
    */
+  /**
+   * The host runs the game logic, so the events that normally open a dialog
+   * ("buy this property?", "you owe $X", "your bid please") only fire in its
+   * browser. On a client we have to notice from the incoming snapshot that a
+   * decision is waiting for THIS player and open the same dialog locally.
+   */
+  _syncPendingPrompts() {
+    const gs = this.gameState;
+    const gc = this.gameController;
+    if (!gs || !gc) return;
+    
+    const local = this.localPlayerIndex === null ? null : gs.players[this.localPlayerIndex];
+    const current = gs.getCurrentPlayer();
+    const myTurn = !!local && !!current && current.id === local.id && !local.isBankrupt;
+    
+    // --- jail: pay the fine, use the card or roll ---
+    if (myTurn && local.inJail && gs.turnPhase === TURN_PHASES.PRE_ROLL) {
+      gc.jailModal?.show(local);
+    } else {
+      gc.jailModal?.hide?.();
+    }
+    
+    // --- property we landed on and are being offered ---
+    // turnPhase ACTION means "the player who just landed still has to decide".
+    let offered = false;
+    if (myTurn && gs.turnPhase === TURN_PHASES.ACTION) {
+      const property = gs.propertyManager.getProperty(local.position);
+      const space = BOARD_SPACES[local.position];
+      offered = !!property && property.owner == null && !!space?.price;
+      
+      // once per landing: re-offering on every state update would flash the card
+      const key = `${gs.turnNumber}:${local.position}`;
+      if (offered && this.unownedPromptKey !== key) {
+        this.unownedPromptKey = key;
+        EventBus.emit('property:unowned', { player: local, space, price: space.price });
+      }
+    }
+    if (!offered && !gc.propertyPopup?.popup?.classList.contains('hidden')) {
+      // decided elsewhere (the host bought it as a taken-over AI, for instance)
+      gc.propertyPopup?.hide?.();
+    }
+    // Reset the once-per-landing guard as soon as the decision is over, so a
+    // second landing on the same square later in the same turn can prompt again
+    if (this.unownedPromptKey !== null && !offered) {
+      this.unownedPromptKey = null;
+    }
+    
+    // --- debt: raise the money or go bankrupt ---
+    const debt = gs.pendingDebts[0] || null;
+    if (debt && local && debt.player.id === local.id) {
+      EventBus.emit('player:debt', {
+        player: debt.player,
+        amount: debt.amount,
+        creditor: debt.creditor,
+        reason: debt.reason
+      });
+    } else if (gc.debtModal?.isActive) {
+      // somebody else settled it (an AI takeover pays automatically)
+      gc.debtModal.hide();
+    }
+    
+    this._syncAuctionPrompts();
+  }
+  
+  /**
+   * Mirror an auction the host is running: open the bid dialog, follow the
+   * current bidder, and close the dialog when the auction ends.
+   */
+  _syncAuctionPrompts() {
+    const auction = this.gameState?.auction;
+    const gc = this.gameController;
+    if (!gc || !auction) return;
+    
+    if (!auction.isActive) {
+      if (this.auctionKey !== null) {
+        this.auctionKey = null;
+        // Closing quietly: the snapshot no longer says who won, and the board
+        // and player list already show the result.
+        gc.auctionModal?.hide?.();
+      }
+      return;
+    }
+    
+    const bidder = auction.getNextBidder();
+    if (!bidder) return;
+    
+    if (this.auctionKey === null) {
+      EventBus.emit('auction:started', {
+        position: auction.propertyPosition,
+        participants: auction.participants.map(p => p.id)
+      });
+    }
+    
+    const key = `${auction.propertyPosition}:${bidder.id}:${auction.currentBid}`;
+    if (key !== this.auctionKey) {
+      this.auctionKey = key;
+      EventBus.emit('auction:turn', {
+        player: bidder,
+        currentBid: auction.currentBid,
+        position: auction.propertyPosition
+      });
+    }
+  }
+
   destroy() {
     this.realtimeSync.onStateUpdate = null;
     this.realtimeSync.onGameStarted = null;

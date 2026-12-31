@@ -119,6 +119,32 @@ export class Auction {
     return { success: true, nextBidder };
   }
 
+  /**
+   * Rebuild an in-progress auction from a host snapshot. Multiplayer clients
+   * only need this to render the bid dialog; the host still runs the auction.
+   * @param {Object|null} data serialized auction (GameState.toJSON output)
+   * @param {Player[]} players players to resolve ids against
+   */
+  restore(data, players) {
+    if (!data || !data.isActive) {
+      this.isActive = false;
+      this.propertyPosition = null;
+      this.currentBid = 0;
+      this.currentBidder = null;
+      this.participants = [];
+      this.passedPlayers.clear();
+      return;
+    }
+
+    const byId = (id) => players.find(p => p.id === id) || null;
+    this.isActive = true;
+    this.propertyPosition = data.propertyPosition;
+    this.currentBid = data.currentBid || 0;
+    this.currentBidder = byId(data.currentBidder);
+    this.participants = (data.participants || []).map(byId).filter(Boolean);
+    this.passedPlayers = new Set(data.passedPlayers || []);
+  }
+
   // End the auction
   end() {
     const result = {

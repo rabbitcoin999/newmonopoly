@@ -1,6 +1,6 @@
 // Heads-Up Display for game info
 
-import { TOKENS, DICE_FACES, getPlayerColor } from '../utils/Constants.js';
+import { TOKENS, DICE_FACES, getPlayerColor, TURN_PHASES } from '../utils/Constants.js';
 import { formatMoney } from '../utils/Helpers.js';
 import eventBus from '../utils/EventBus.js';
 
@@ -73,7 +73,7 @@ export class HUD {
     this.updateCurrentPlayerDisplay();
     this.updateTurnInfo(data.turnNumber);
     this.updateAllPlayersHighlight();
-    this.showActionPanel('Your Turn', this.getPreRollButtons());
+    this.renderTurnPanel(data.player);
   }
 
   onTurnEnded(data) {
@@ -99,10 +99,13 @@ export class HUD {
   }
 
   onPropertyUnowned(data) {
-    // Hide action panel - PropertyPopup handles buy/auction for human players
-    // AI players don't need UI
-    if (!data.player.isAI()) {
+    // Hide action panel - PropertyPopup handles buy/auction for the local player
+    // AI players don't need UI, and a remote player's decision happens on
+    // their own screen
+    if (data.player.isHuman()) {
       this.hideActionPanel();
+    } else if (data.player.isRemote()) {
+      this.showWaitingTurn(data.player);
     }
   }
 
@@ -202,16 +205,63 @@ export class HUD {
     `;
   }
 
+  // Neither button works: shown while somebody else decides
+  getDisabledButtons() {
+    return `
+      <button id="roll-dice-btn" class="action-btn" disabled>Roll Dice</button>
+      <button id="end-turn-btn" class="action-btn" disabled>End Turn</button>
+    `;
+  }
+
   // During an AI's turn, disable human controls so clicks can't
   // interfere with the AI's automated decisions
   showAITurn(player) {
-    this.showActionPanel(`${player.name} (AI) is thinking...`, `
-      <button id="roll-dice-btn" class="action-btn" disabled>Roll Dice</button>
-      <button id="end-turn-btn" class="action-btn" disabled>End Turn</button>
-    `);
+    this.showActionPanel(`${player.name} (AI) is thinking...`, this.getDisabledButtons(), { force: true });
   }
 
-  showActionPanel(title, buttonsHtml) {
+  // A human playing from another browser is deciding: name them, controls off
+  showWaitingTurn(player) {
+    this.showActionPanel(`${player.name}'s Turn`, this.getDisabledButtons(), { force: true });
+  }
+
+  /**
+   * Draw the action panel for whoever is on turn. Used whenever the panel is
+   * rebuilt from state (a network game, a load, a reconnect).
+   * @param {Player} player the player whose turn it is
+   * @param {string} [turnPhase] POST_ROLL shows "End Turn" instead of "Roll Dice"
+   */
+  renderTurnPanel(player, turnPhase = null) {
+    if (!player) return;
+    this.currentPlayer = player;
+
+    if (player.isAI()) {
+      this.showAITurn(player);
+    } else if (!player.isHuman()) {
+      this.showWaitingTurn(player);
+    } else if (turnPhase === TURN_PHASES.POST_ROLL) {
+      this.enableEndTurn();
+    } else {
+      this.showActionPanel('Your Turn', this.getPreRollButtons());
+    }
+  }
+
+  /**
+   * @param {Object} [options]
+   * @param {boolean} [options.force] write the panel as given, skipping the
+   *   "not your turn" override. Only for panels that are already read-only.
+   */
+  showActionPanel(title, buttonsHtml, options = {}) {
+    const player = this.currentPlayer;
+    // In a network game only the player on turn may act. On every other screen
+    // the panel becomes a disabled "<name>'s Turn" notice, so a stray click can
+    // never act on somebody else's behalf.
+    if (!options.force && this.isMultiplayer && player && !player.isHuman()) {
+      this.actionTitle.textContent = `${player.name}'s Turn`;
+      this.actionButtons.innerHTML = this.getDisabledButtons();
+      this.actionPanel.classList.remove('hidden');
+      return;
+    }
+
     this.actionTitle.textContent = title;
     this.actionButtons.innerHTML = buttonsHtml;
     this.actionPanel.classList.remove('hidden');

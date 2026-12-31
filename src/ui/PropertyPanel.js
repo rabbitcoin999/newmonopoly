@@ -73,10 +73,11 @@ export class PropertyPanel {
 
   onTurnStart(data) {
     this.currentPlayer = data.player;
-    // AI turns: the player must not be able to manage the AI's properties
-    const isAI = data.player.isAI();
-    if (this.openBtn) this.openBtn.disabled = isAI;
-    if (isAI) this.hide();
+    // Whoever is not the local human (an AI, or a human on another browser)
+    // must not be able to have their properties managed from this screen
+    const mustWait = !data.player.isHuman();
+    if (this.openBtn) this.openBtn.disabled = mustWait;
+    if (mustWait) this.hide();
     this.update();
   }
 
@@ -231,7 +232,7 @@ export class PropertyPanel {
   }
 
   show() {
-    if (!this.currentPlayer || this.currentPlayer.isAI()) return;
+    if (!this.currentPlayer || !this.currentPlayer.isHuman()) return;
     this.panel.classList.remove('hidden');
     this.isVisible = true;
     this.update();

@@ -6,7 +6,7 @@ import { PropertyManager } from './Property.js';
 import { CardDeck, CARD_TYPES } from './Cards.js';
 import { Auction } from './Auction.js';
 import { BOARD_SPACES, SPACE_TYPES } from './Board.js';
-import { GAME_PHASES, TURN_PHASES, GO_SALARY, JAIL_POSITION, GO_TO_JAIL_POSITION, INCOME_TAX, LUXURY_TAX, JAIL_BAIL } from '../utils/Constants.js';
+import { GAME_PHASES, TURN_PHASES, GO_SALARY, JAIL_POSITION, GO_TO_JAIL_POSITION, INCOME_TAX, LUXURY_TAX, JAIL_BAIL, PLAYER_TYPES } from '../utils/Constants.js';
 import eventBus from '../utils/EventBus.js';
 
 export class GameState {
@@ -131,9 +131,10 @@ export class GameState {
           this.turnPhase = TURN_PHASES.POST_ROLL;
         }
       } else {
-        // Still in jail
-        eventBus.emit('player:stayInJail', { player, turnsRemaining: 3 - player.jailTurns });
+        // Still in jail. Set the phase before emitting so the broadcast that
+        // this event triggers already says POST_ROLL (the turn can be ended).
         this.turnPhase = TURN_PHASES.POST_ROLL;
+        eventBus.emit('player:stayInJail', { player, turnsRemaining: 3 - player.jailTurns });
       }
     }
 
@@ -300,10 +301,13 @@ export class GameState {
     player.addProperty(position);
     this.propertyManager.setOwner(position, player.id);
 
+    // Set the phase BEFORE emitting: the events trigger the host's network
+    // broadcast, so the snapshot must already describe the finished decision.
+    this.turnPhase = TURN_PHASES.POST_ROLL;
+
     eventBus.emit('property:bought', { player, space });
     eventBus.emit('player:moneyChanged', { player, amount: -space.price, reason: `Bought ${space.name}` });
 
-    this.turnPhase = TURN_PHASES.POST_ROLL;
     return true;
   }
 
@@ -372,6 +376,9 @@ export class GameState {
 
   // End the auction and process result
   endAuction() {
+    // The phase must already be POST_ROLL when auction:ended fires: that event
+    // is broadcast to clients as the snapshot after the auction.
+    this.turnPhase = TURN_PHASES.POST_ROLL;
     const result = this.auction.end();
     
     if (result.winner && result.winningBid > 0) {
@@ -384,8 +391,6 @@ export class GameState {
       eventBus.emit('property:bought', { player: result.winner, space, viaAuction: true, price: result.winningBid });
       eventBus.emit('player:moneyChanged', { player: result.winner, amount: -result.winningBid, reason: `Won auction for ${space.name}` });
     }
-    
-    this.turnPhase = TURN_PHASES.POST_ROLL;
   }
 
   // Handle tax
@@ -890,6 +895,12 @@ export class GameState {
     debt.player.removeMoney(debt.amount);
     if (debt.creditor) debt.creditor.addMoney(debt.amount);
 
+    // Without an afterPay hook the debt was the last thing blocking the turn:
+    // mark the phase before the money events are broadcast.
+    if (typeof debt.afterPay !== 'function') {
+      this.turnPhase = TURN_PHASES.POST_ROLL;
+    }
+
     eventBus.emit('player:moneyChanged', { player: debt.player, amount: -debt.amount, reason: debt.reason });
     if (debt.creditor) {
       eventBus.emit('player:moneyChanged', { player: debt.creditor, amount: debt.amount, reason: `From ${debt.player.name} (${debt.reason})` });
@@ -898,8 +909,6 @@ export class GameState {
       // The hook advances the turn itself (e.g. forced jail bail leaves jail,
       // moves the player and lands them) - don't stomp the phase it sets
       debt.afterPay();
-    } else {
-      this.turnPhase = TURN_PHASES.POST_ROLL;
     }
     eventBus.emit('debt:resolved', { player: debt.player });
     this.showNextDebt();
@@ -1004,7 +1013,17 @@ export class GameState {
       lastDiceRoll: this.lastDiceRoll,
       cardDeck: this.cardDeck.toJSON(),
       propertyManager: this.propertyManager.toJSON(),
-      pendingDebts: this.pendingDebts.map(serializeDebt)
+      pendingDebts: this.pendingDebts.map(serializeDebt),
+      // Auctions live in the game state so a client can show the bid dialog from
+      // a snapshot alone (the host is the one actually running the auction).
+      auction: {
+        isActive: this.auction.isActive,
+        propertyPosition: this.auction.propertyPosition,
+        currentBid: this.auction.currentBid,
+        currentBidder: this.auction.currentBidder?.id ?? null,
+        participants: this.auction.participants.map(p => p.id),
+        passedPlayers: Array.from(this.auction.passedPlayers)
+      }
     };
   }
 
@@ -1031,6 +1050,22 @@ export class GameState {
         afterPay: null
       }))
       .filter(d => d.player);
+    // Restore an auction that was in progress when the snapshot was taken.
+    this.auction.restore(data.auction, this.players);
+  }
+
+  /**
+   * Mark which human seat this browser controls, so player.isHuman() always
+   * means "the human sitting at this keyboard" on every screen. AI seats keep
+   * their type - a disconnected player taken over by the host stays AI-driven.
+   * @param {number|null} localIndex index of the local player, or null for none
+   */
+  applyLocalSeat(localIndex) {
+    this.players.forEach(player => {
+      const isHumanSeat = player.type === PLAYER_TYPES.HUMAN || player.type === PLAYER_TYPES.REMOTE;
+      if (!isHumanSeat) return;
+      player.type = player.id === localIndex ? PLAYER_TYPES.HUMAN : PLAYER_TYPES.REMOTE;
+    });
   }
 }
 
