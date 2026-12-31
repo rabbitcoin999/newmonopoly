@@ -226,7 +226,7 @@ export class SceneManager {
   // Zoom out on narrow screens so the whole board stays visible
   fitCamera(aspect) {
     this.camera.aspect = aspect;
-    this.camera.zoom = Math.min(1, aspect * 1.75);
+    this.camera.zoom = Math.min(1, aspect * 1.2);
     this.camera.updateProjectionMatrix();
   }
 

@@ -675,18 +675,32 @@ export class GameState {
     if (!space || space.type !== SPACE_TYPES.PROPERTY) return false;
     if (this.propertyManager.getOwner(position) !== player.id) return false;
 
-    const housesBefore = this.propertyManager.getHouses(position);
+    return this.sellBuildings(position, player, 'Sold house on');
+  }
 
-    if (this.propertyManager.removeHouse(position)) {
-      const sellValue = Math.floor(space.houseCost / 2);
-      player.addMoney(sellValue);
-
-      eventBus.emit('house:sold', { player, space, position, houses: housesBefore - 1 });
-      eventBus.emit('player:moneyChanged', { player, amount: sellValue, reason: `Sold house on ${space.name}` });
-
-      return true;
+  // Sell one building level - or, when a housing shortage stops a hotel from
+  // being broken down, every building in its color group
+  sellBuildings(position, player, reason) {
+    let sold;
+    if (this.propertyManager.needsGroupSale(position)) {
+      sold = this.propertyManager.sellGroupBuildings(position);
+    } else if (this.propertyManager.removeHouse(position)) {
+      sold = [{ position, levels: 1 }];
+    } else {
+      return false;
     }
-    return false;
+
+    for (const item of sold) {
+      const space = BOARD_SPACES[item.position];
+      const amount = Math.floor(space.houseCost / 2) * item.levels;
+      player.addMoney(amount);
+      eventBus.emit('house:sold', {
+        player, space, position: item.position,
+        houses: this.propertyManager.getHouses(item.position)
+      });
+      eventBus.emit('player:moneyChanged', { player, amount, reason: `${reason} ${space.name}` });
+    }
+    return true;
   }
 
   // === MORTGAGE SYSTEM ===
@@ -770,17 +784,7 @@ export class GameState {
         .sort((a, b) => b.houseCost - a.houseCost);
 
       for (const prop of withHouses) {
-        if (this.propertyManager.removeHouse(prop.position)) {
-          const space = BOARD_SPACES[prop.position];
-          player.addMoney(Math.floor(space.houseCost / 2));
-          eventBus.emit('house:sold', {
-            player, space, position: prop.position,
-            houses: this.propertyManager.getHouses(prop.position)
-          });
-          eventBus.emit('player:moneyChanged', {
-            player, amount: Math.floor(space.houseCost / 2),
-            reason: `Forced sale - house on ${space.name}`
-          });
+        if (this.sellBuildings(prop.position, player, 'Forced sale - house on')) {
           acted = true;
           break;
         }

@@ -219,5 +219,28 @@ check('forced bail debt resolved', paid8 === true && h8.inJail === false);
 check('afterPay moved the player out of jail', h8.position !== 10);
 check('resolveDebt did not stomp the landing phase', gs8.turnPhase !== 'pre_roll');
 
+// --- Test 11: housing shortage - a hotel group is sold all at once ---
+const gs9 = new GameState();
+gs9.initGame([
+  { token: 'dog', name: 'H9', type: 'human' },
+  { token: 'car', name: 'B9', type: 'human' }
+]);
+const h9 = gs9.players[0];
+const pm9 = gs9.propertyManager;
+for (const pos of [1, 3]) {
+  pm9.setOwner(pos, h9.id);
+  h9.addProperty(pos);
+}
+pm9.properties.get(1).houses = 5;
+pm9.properties.get(3).houses = 4;
+pm9.availableHouses = 2;
+pm9.availableHotels = 11;
+h9.money = 0;
+check('shortage: liquidation raises the money', gs9.liquidateAssets(h9, 200) === true);
+check('shortage: whole group sold', pm9.getHouses(1) === 0 && pm9.getHouses(3) === 0);
+check('shortage: paid half price for all 9 levels', h9.money === 9 * 25);
+check('shortage: buildings returned to the bank',
+  pm9.availableHotels === 12 && pm9.availableHouses === 6);
+
 console.log(failures === 0 ? '\nALL TESTS PASSED' : `\n${failures} TEST(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

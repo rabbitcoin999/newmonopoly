@@ -767,8 +767,10 @@ export class GameController {
     if (player.isAI() && !player.isBankrupt) {
       // An AI that rolled doubles and had to wait for the human's debt still
       // gets its extra roll - ending the turn here would skip it
-      if (this.gameState.turnPhase === TURN_PHASES.PRE_ROLL &&
-          this.gameState.lastDiceRoll?.isDoubles && !player.inJail) {
+      // Decide from the dice, not the phase: resolveDebt() leaves the phase
+      // at POST_ROLL even when the extra roll is still owed
+      if (this.gameState.lastDiceRoll?.isDoubles && !player.inJail) {
+        this.gameState.turnPhase = TURN_PHASES.PRE_ROLL;
         this.playAITurn();
       } else {
         this.scheduleAIEndTurn();
@@ -786,8 +788,12 @@ export class GameController {
 
   handleSellHouse(position) {
     const { name } = BOARD_SPACES[position];
+    const groupSale = this.gameState.propertyManager.needsGroupSale(position);
     const ok = this.gameState.sellHouse(position);
-    this.hud.showMessage(ok ? `Sold a building from ${name}` : `Can't sell from ${name} (sell evenly)`);
+    const done = groupSale
+      ? `Bank is short of houses - sold every building in ${name}'s color group`
+      : `Sold a building from ${name}`;
+    this.hud.showMessage(ok ? done : `Can't sell from ${name} (sell evenly)`);
   }
 
   handleMortgage(position) {
