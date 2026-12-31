@@ -227,14 +227,20 @@ export class DebtModal {
 
     if (isStreet) {
       // "Sell house": half the house cost, even-selling rule applies
-      const sellValue = Math.floor((space.houseCost || 0) / 2);
+      const groupSale = pm.needsGroupSale(position);
+      const levels = groupSale
+        ? pm.getGroupBuildingLevels(position).reduce((sum, s) => sum + s.levels, 0)
+        : 1;
+      const sellValue = Math.floor((space.houseCost || 0) / 2) * levels;
       const canSell = prop.houses > 0 && !prop.mortgaged &&
         pm.canSellHouseEvenly(position, player.id);
       const sellBtn = document.createElement('button');
-      sellBtn.textContent = `Sell house +${formatMoney(sellValue)}`;
+      sellBtn.textContent = `${groupSale ? 'Sell all' : 'Sell house'} +${formatMoney(sellValue)}`;
       sellBtn.disabled = !canSell;
       sellBtn.title = canSell
-        ? `Sell one house for ${formatMoney(sellValue)}`
+        ? (groupSale
+          ? 'Bank is short of houses: sells every building in this color group'
+          : `Sell one house for ${formatMoney(sellValue)}`)
         : (prop.houses === 0 ? 'No houses to sell' : 'Houses must be sold evenly across the color group');
       sellBtn.addEventListener('click', () => {
         if (gs.sellHouse(position, player)) this.refresh();

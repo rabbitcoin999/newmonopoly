@@ -175,6 +175,35 @@ export class PropertyManager {
     return true;
   }
 
+  // Housing shortage: a hotel can only be broken down into 4 houses, so with
+  // fewer than 4 left in the bank the whole color group has to be sold at once
+  needsGroupSale(position) {
+    return this.getHouses(position) === 5 && this.availableHouses < 4;
+  }
+
+  // Building levels standing in this position's color group (hotel = 5)
+  getGroupBuildingLevels(position) {
+    const { colorGroup } = this.getSpaceData(position);
+    if (!colorGroup) return [];
+    return getColorGroupProperties(colorGroup)
+      .map(s => ({ position: s.position, levels: this.getHouses(s.position) }))
+      .filter(s => s.levels > 0);
+  }
+
+  // Remove every building in the color group and return what was removed
+  sellGroupBuildings(position) {
+    const sold = this.getGroupBuildingLevels(position);
+    for (const { position: pos, levels } of sold) {
+      if (levels === 5) {
+        this.availableHotels++;
+      } else {
+        this.availableHouses += levels;
+      }
+      this.properties.get(pos).houses = 0;
+    }
+    return sold;
+  }
+
   // Check if can build house evenly (must build on lowest first)
   canBuildHouseEvenly(position, playerId) {
     const space = this.getSpaceData(position);

@@ -991,7 +991,7 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
 
 /* Debt / Bankruptcy Modal */
 .debt-content {
-  width: min(420px, calc(100vw - 16px));
+  width: min(560px, calc(100vw - 16px));
 }
 
 .debt-message {
