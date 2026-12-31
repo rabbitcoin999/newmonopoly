@@ -59,11 +59,23 @@ export const DICE_FACES = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
 // Player types
 export const PLAYER_TYPES = {
   HUMAN: 'human',
+  REMOTE: 'remote',           // Human player over network (non-host)
   AI_EASY: 'ai_easy',
   AI_MEDIUM: 'ai_medium',
   AI_HARD: 'ai_hard',
   AI_EXPERT: 'ai_expert'
 };
+
+// Connection status for multiplayer
+export const CONNECTION_STATUS = {
+  CONNECTED: 'connected',
+  DISCONNECTED: 'disconnected',
+  AI_TAKEOVER: 'ai_takeover'   // AI playing for disconnected player
+};
+
+// Multiplayer constants
+export const DISCONNECT_GRACE_PERIOD = 30000; // 30 seconds before AI takeover
+export const ROOM_CODE_LENGTH = 6;
 
 // Game phases
 export const GAME_PHASES = {

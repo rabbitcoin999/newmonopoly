@@ -3,7 +3,7 @@
 import { STARTING_MONEY, PLAYER_TYPES, TOKENS } from '../utils/Constants.js';
 
 export class Player {
-  constructor(id, name, token, type = PLAYER_TYPES.HUMAN) {
+  constructor(id, name, token, type = PLAYER_TYPES.HUMAN, networkPlayerId = null) {
     this.id = id;
     this.name = name;
     this.token = token;
@@ -16,6 +16,7 @@ export class Player {
     this.getOutOfJailCards = 0;
     this.isBankrupt = false;
     this.doublesCount = 0;
+    this.networkPlayerId = networkPlayerId; // For multiplayer - UUID from Supabase
   }
 
   // Check if player is human
@@ -162,13 +163,14 @@ export class Player {
       inJail: this.inJail,
       jailTurns: this.jailTurns,
       getOutOfJailCards: this.getOutOfJailCards,
-      isBankrupt: this.isBankrupt
+      isBankrupt: this.isBankrupt,
+      networkPlayerId: this.networkPlayerId
     };
   }
 
   // Create from saved data
   static fromJSON(data) {
-    const player = new Player(data.id, data.name, data.token, data.type);
+    const player = new Player(data.id, data.name, data.token, data.type, data.networkPlayerId);
     player.money = data.money;
     player.position = data.position;
     player.properties = [...data.properties];

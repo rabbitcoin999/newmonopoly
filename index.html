@@ -30,8 +30,148 @@
           <!-- Player slots will be generated here -->
         </div>
         
-        <button id="start-game" class="start-btn">START GAME</button>
+        <button id="start-game" class="start-btn">🎮 START LOCAL GAME</button>
+        <button id="online-multiplayer-btn" class="multiplayer-btn">🌐 ONLINE MULTIPLAYER</button>
         <button id="continue-game" class="continue-btn hidden">📂 Continue Game</button>
+      </div>
+    </div>
+    
+    <!-- Multiplayer Lobby Screen -->
+    <div id="multiplayer-screen" class="screen">
+      <div class="setup-container multiplayer-container">
+        <h1>🌐 Online Multiplayer</h1>
+        
+        <div class="multiplayer-tabs">
+          <button id="tab-create" class="tab-btn active">Create Room</button>
+          <button id="tab-join" class="tab-btn">Join Room</button>
+          <button id="tab-browse" class="tab-btn">Browse Rooms</button>
+        </div>
+        
+        <!-- Create Room Tab -->
+        <div id="create-room-panel" class="tab-panel active">
+          <div class="form-group">
+            <label for="mp-player-name">Your Name:</label>
+            <input type="text" id="mp-player-name" placeholder="Enter your name" maxlength="20">
+          </div>
+          
+          <div class="form-group">
+            <label for="mp-player-token">Your Token:</label>
+            <select id="mp-player-token">
+              <option value="car">🚗 Car</option>
+              <option value="dog">🐕 Dog</option>
+              <option value="hat">🎩 Hat</option>
+              <option value="ship">🚢 Ship</option>
+              <option value="boot">🥾 Boot</option>
+              <option value="thimble">🧵 Thimble</option>
+              <option value="wheelbarrow">🛒 Wheelbarrow</option>
+              <option value="iron">🔧 Iron</option>
+            </select>
+          </div>
+          
+          <div class="form-group">
+            <label for="mp-max-players">Max Players:</label>
+            <select id="mp-max-players">
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4" selected>4</option>
+              <option value="5">5</option>
+              <option value="6">6</option>
+            </select>
+          </div>
+          
+          <div class="form-group checkbox-group">
+            <label>
+              <input type="checkbox" id="mp-private-room">
+              Private Room (invite only)
+            </label>
+          </div>
+          
+          <button id="create-room-btn" class="action-btn primary">Create Room</button>
+        </div>
+        
+        <!-- Join Room Tab -->
+        <div id="join-room-panel" class="tab-panel">
+          <div class="form-group">
+            <label for="join-player-name">Your Name:</label>
+            <input type="text" id="join-player-name" placeholder="Enter your name" maxlength="20">
+          </div>
+          
+          <div class="form-group">
+            <label for="join-player-token">Your Token:</label>
+            <select id="join-player-token">
+              <option value="car">🚗 Car</option>
+              <option value="dog">🐕 Dog</option>
+              <option value="hat">🎩 Hat</option>
+              <option value="ship">🚢 Ship</option>
+              <option value="boot">🥾 Boot</option>
+              <option value="thimble">🧵 Thimble</option>
+              <option value="wheelbarrow">🛒 Wheelbarrow</option>
+              <option value="iron">🔧 Iron</option>
+            </select>
+          </div>
+          
+          <div class="form-group">
+            <label for="room-code-input">Room Code:</label>
+            <input type="text" id="room-code-input" placeholder="ABCD12" maxlength="6" style="text-transform: uppercase;">
+          </div>
+          
+          <button id="join-room-btn" class="action-btn primary">Join Room</button>
+        </div>
+        
+        <!-- Browse Rooms Tab -->
+        <div id="browse-rooms-panel" class="tab-panel">
+          <div class="form-group">
+            <label for="browse-player-name">Your Name:</label>
+            <input type="text" id="browse-player-name" placeholder="Enter your name" maxlength="20">
+          </div>
+          
+          <div id="public-rooms-list" class="rooms-list">
+            <div class="loading">Loading rooms...</div>
+          </div>
+          
+          <button id="refresh-rooms-btn" class="action-btn">🔄 Refresh</button>
+        </div>
+        
+        <button id="back-to-setup" class="back-btn">← Back</button>
+      </div>
+    </div>
+    
+    <!-- Waiting Room Screen -->
+    <div id="waiting-room-screen" class="screen">
+      <div class="setup-container waiting-room-container">
+        <h1>🎮 Waiting Room</h1>
+        
+        <div class="room-info">
+          <div class="room-code-display">
+            <span>Room Code:</span>
+            <span id="display-room-code" class="room-code">------</span>
+            <button id="copy-code-btn" class="copy-btn" title="Copy code">📋</button>
+          </div>
+          <div id="room-status" class="room-status">Waiting for players...</div>
+        </div>
+        
+        <div id="waiting-players-list" class="players-waiting-list">
+          <!-- Player slots will be populated here -->
+        </div>
+        
+        <div id="host-controls" class="host-controls hidden">
+          <div class="add-ai-section">
+            <label for="ai-difficulty">Add AI Player:</label>
+            <select id="ai-difficulty">
+              <option value="ai_easy">Easy</option>
+              <option value="ai_medium" selected>Medium</option>
+              <option value="ai_hard">Hard</option>
+              <option value="ai_expert">Expert</option>
+            </select>
+            <button id="add-ai-btn" class="action-btn">+ Add AI</button>
+          </div>
+          
+          <button id="start-multiplayer-game-btn" class="action-btn primary start-mp-btn" disabled>
+            🎮 Start Game
+          </button>
+        </div>
+        
+        <button id="leave-room-btn" class="back-btn">Leave Room</button>
       </div>
     </div>
     

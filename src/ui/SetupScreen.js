@@ -10,6 +10,7 @@ export class SetupScreen {
     this.playersConfig = document.getElementById('players-config');
     this.startButton = document.getElementById('start-game');
     this.continueButton = document.getElementById('continue-game');
+    this.multiplayerButton = document.getElementById('online-multiplayer-btn');
     this.countButtons = document.querySelectorAll('.count-buttons button');
     
     this.playerCount = 4;
@@ -38,6 +39,14 @@ export class SetupScreen {
       this.continueButton.classList.remove('hidden');
       this.continueButton.addEventListener('click', () => {
         eventBus.emit('ui:showLoadModal');
+      });
+    }
+
+    // Online multiplayer button
+    if (this.multiplayerButton) {
+      this.multiplayerButton.addEventListener('click', () => {
+        this.hide();
+        eventBus.emit('ui:showMultiplayer');
       });
     }
 

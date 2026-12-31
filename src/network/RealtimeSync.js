@@ -1,0 +1,245 @@
+// Realtime Synchronization - Supabase Realtime channels for game sync
+import { supabase, getPlayerId } from './SupabaseClient.js';
+import EventBus from '../utils/EventBus.js';
+
+/**
+ * RealtimeSync manages the Supabase Realtime channel for a game room.
+ * Handles:
+ * - Presence tracking (who's online)
+ * - Game action broadcasts (player actions)
+ * - State updates (from host to clients)
+ */
+export class RealtimeSync {
+  constructor(roomId, roomCode) {
+    this.roomId = roomId;
+    this.roomCode = roomCode;
+    this.playerId = getPlayerId();
+    this.channel = null;
+    this.presenceState = {};
+    this.isHost = false;
+    this.onStateUpdate = null;
+    this.onPlayerAction = null;
+    this.onPresenceChange = null;
+    this.onPlayerJoined = null;
+    this.onPlayerLeft = null;
+    this.onGameStarted = null;
+    this.onHostChanged = null;
+  }
+
+  /**
+   * Connect to the room's realtime channel
+   * @param {boolean} isHost - Whether this client is the host
+   */
+  async connect(isHost = false) {
+    this.isHost = isHost;
+    
+    // Create channel for this room
+    this.channel = supabase.channel(`room:${this.roomCode}`, {
+      config: {
+        presence: {
+          key: this.playerId
+        }
+      }
+    });
+
+    // Set up presence tracking
+    this.channel.on('presence', { event: 'sync' }, () => {
+      this.presenceState = this.channel.presenceState();
+      this._handlePresenceSync();
+    });
+
+    this.channel.on('presence', { event: 'join' }, ({ key, newPresences }) => {
+      console.log('Player joined presence:', key, newPresences);
+      if (this.onPlayerJoined) {
+        this.onPlayerJoined(key, newPresences[0]);
+      }
+    });
+
+    this.channel.on('presence', { event: 'leave' }, ({ key, leftPresences }) => {
+      console.log('Player left presence:', key, leftPresences);
+      if (this.onPlayerLeft) {
+        this.onPlayerLeft(key, leftPresences[0]);
+      }
+    });
+
+    // Set up broadcast listeners
+    
+    // Game actions (from players to host)
+    this.channel.on('broadcast', { event: 'action' }, ({ payload }) => {
+      if (this.isHost && this.onPlayerAction) {
+        this.onPlayerAction(payload);
+      }
+    });
+
+    // State updates (from host to all clients)
+    this.channel.on('broadcast', { event: 'state_update' }, ({ payload }) => {
+      if (!this.isHost && this.onStateUpdate) {
+        this.onStateUpdate(payload);
+      }
+    });
+
+    // Game started event
+    this.channel.on('broadcast', { event: 'game_started' }, ({ payload }) => {
+      if (this.onGameStarted) {
+        this.onGameStarted(payload);
+      }
+    });
+
+    // Host changed event
+    this.channel.on('broadcast', { event: 'host_changed' }, ({ payload }) => {
+      if (this.onHostChanged) {
+        this.onHostChanged(payload);
+      }
+    });
+
+    // Player list updates (for waiting room)
+    this.channel.on('broadcast', { event: 'players_updated' }, ({ payload }) => {
+      EventBus.emit('multiplayer:playersUpdated', payload);
+    });
+
+    // Subscribe to channel
+    await this.channel.subscribe(async (status) => {
+      if (status === 'SUBSCRIBED') {
+        // Track presence
+        await this.channel.track({
+          playerId: this.playerId,
+          isHost: this.isHost,
+          online_at: new Date().toISOString()
+        });
+        console.log('Realtime connected to room:', this.roomCode);
+      }
+    });
+  }
+
+  /**
+   * Handle presence sync - update player online status
+   */
+  _handlePresenceSync() {
+    const onlinePlayers = Object.keys(this.presenceState);
+    if (this.onPresenceChange) {
+      this.onPresenceChange(this.presenceState, onlinePlayers);
+    }
+    EventBus.emit('multiplayer:presenceSync', {
+      presenceState: this.presenceState,
+      onlinePlayers
+    });
+  }
+
+  /**
+   * Send a game action to the host
+   * @param {string} actionType - Type of action (ROLL_DICE, BUY, BID, END_TURN, etc.)
+   * @param {Object} data - Action data
+   */
+  sendAction(actionType, data = {}) {
+    if (!this.channel) return;
+    
+    this.channel.send({
+      type: 'broadcast',
+      event: 'action',
+      payload: {
+        type: actionType,
+        playerId: this.playerId,
+        data,
+        timestamp: Date.now()
+      }
+    });
+  }
+
+  /**
+   * Broadcast state update to all clients (host only)
+   * @param {Object} gameState - Serialized game state
+   */
+  broadcastState(gameState) {
+    if (!this.channel || !this.isHost) return;
+    
+    this.channel.send({
+      type: 'broadcast',
+      event: 'state_update',
+      payload: {
+        state: gameState,
+        timestamp: Date.now()
+      }
+    });
+  }
+
+  /**
+   * Broadcast game started event (host only)
+   * @param {Object} initialState - Initial game state
+   */
+  broadcastGameStarted(initialState) {
+    if (!this.channel || !this.isHost) return;
+    
+    this.channel.send({
+      type: 'broadcast',
+      event: 'game_started',
+      payload: {
+        state: initialState,
+        timestamp: Date.now()
+      }
+    });
+  }
+
+  /**
+   * Broadcast host change event
+   * @param {string} newHostId - New host's player ID
+   */
+  broadcastHostChange(newHostId) {
+    if (!this.channel) return;
+    
+    this.channel.send({
+      type: 'broadcast',
+      event: 'host_changed',
+      payload: {
+        newHostId,
+        timestamp: Date.now()
+      }
+    });
+  }
+
+  /**
+   * Broadcast player list update (for waiting room)
+   * @param {Object[]} players - Current player list
+   */
+  broadcastPlayersUpdated(players) {
+    if (!this.channel) return;
+    
+    this.channel.send({
+      type: 'broadcast',
+      event: 'players_updated',
+      payload: {
+        players,
+        timestamp: Date.now()
+      }
+    });
+  }
+
+  /**
+   * Check if a player is online
+   * @param {string} playerId - Player ID to check
+   * @returns {boolean}
+   */
+  isPlayerOnline(playerId) {
+    return playerId in this.presenceState;
+  }
+
+  /**
+   * Get all online player IDs
+   * @returns {string[]}
+   */
+  getOnlinePlayers() {
+    return Object.keys(this.presenceState);
+  }
+
+  /**
+   * Disconnect from the channel
+   */
+  async disconnect() {
+    if (this.channel) {
+      await this.channel.untrack();
+      await supabase.removeChannel(this.channel);
+      this.channel = null;
+    }
+  }
+}
+
+export default RealtimeSync;

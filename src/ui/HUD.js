@@ -18,6 +18,8 @@ export class HUD {
     
     this.currentPlayer = null;
     this.players = [];
+    this.isMultiplayer = false;
+    this.connectionStatuses = new Map(); // playerId -> status
     
     this.setupEventListeners();
   }
@@ -39,10 +41,30 @@ export class HUD {
       const to = data.creditor ? ` Property goes to ${data.creditor.name}.` : ' Assets return to the bank.';
       this.showMessage(`💀 ${data.player.name} is bankrupt!${to}`, 4000);
     });
+    
+    // Multiplayer connection events
+    eventBus.on('multiplayer:playerDisconnected', (data) => {
+      this.connectionStatuses.set(data.playerId, 'disconnected');
+      this.renderAllPlayers();
+      this.showMessage(`⚠️ A player disconnected...`, 3000);
+    });
+    
+    eventBus.on('multiplayer:playerReconnected', (data) => {
+      this.connectionStatuses.set(data.playerId, 'connected');
+      this.renderAllPlayers();
+      this.showMessage(`✅ Player reconnected!`, 2000);
+    });
+    
+    eventBus.on('multiplayer:aiTakeover', (data) => {
+      this.connectionStatuses.set(data.playerId, 'ai-takeover');
+      this.renderAllPlayers();
+      this.showMessage(`🤖 AI is taking over for a disconnected player`, 3000);
+    });
   }
 
   onGameStarted(data) {
     this.players = data.players;
+    this.isMultiplayer = data.isMultiplayer || false;
     this.renderAllPlayers();
   }
 
@@ -129,6 +151,13 @@ export class HUD {
       const isCurrent = this.currentPlayer && player.id === this.currentPlayer.id;
       const statusClass = player.isBankrupt ? 'bankrupt' : (isCurrent ? 'current' : '');
       
+      // Connection status indicator for multiplayer
+      let connectionIndicator = '';
+      if (this.isMultiplayer && player.networkPlayerId) {
+        const connStatus = this.connectionStatuses.get(player.networkPlayerId) || 'connected';
+        connectionIndicator = `<span class="connection-status ${connStatus}" title="${connStatus}"></span>`;
+      }
+      
       return `
         <div class="player-row ${statusClass}">
           <span class="name">
@@ -136,10 +165,23 @@ export class HUD {
             <span>${tokenInfo ? tokenInfo.emoji : '?'}</span>
             ${player.name}
           </span>
+          ${connectionIndicator}
           <span class="money">${player.isBankrupt ? 'Bankrupt' : formatMoney(player.money)}</span>
         </div>
       `;
     }).join('');
+  }
+  
+  /**
+   * Set multiplayer mode and update players with network IDs
+   */
+  setMultiplayerMode(isMultiplayer, players) {
+    this.isMultiplayer = isMultiplayer;
+    if (players) {
+      // Update players with network player IDs
+      this.players = players;
+    }
+    this.renderAllPlayers();
   }
 
   updateAllPlayersHighlight() {

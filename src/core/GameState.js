@@ -31,7 +31,7 @@ export class GameState {
   // Initialize game with player configs
   initGame(playerConfigs) {
     this.players = playerConfigs.map((config, index) => {
-      return new Player(index, config.name, config.token, config.type);
+      return new Player(index, config.name, config.token, config.type, config.networkPlayerId);
     });
     
     this.phase = GAME_PHASES.PLAYING;

@@ -1,0 +1,440 @@
+// Room Management - Create, Join, Leave rooms
+import { supabase, getPlayerId, getPlayerName, getPreferredToken } from './SupabaseClient.js';
+import { ROOM_CODE_LENGTH } from '../utils/Constants.js';
+
+/**
+ * Generate a random room code (6 alphanumeric characters, excluding confusing ones)
+ */
+function generateRoomCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
+    code += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return code;
+}
+
+/**
+ * Create a new multiplayer room
+ * @param {Object} options - Room options
+ * @param {boolean} options.isPrivate - Whether the room is private
+ * @param {number} options.maxPlayers - Maximum number of players (2-6)
+ * @param {string} options.playerName - Host player's name
+ * @param {string} options.token - Host player's token choice
+ * @returns {Promise<{room: Object, player: Object}>}
+ */
+export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName, token } = {}) {
+  const playerId = getPlayerId();
+  const name = playerName || getPlayerName();
+  const playerToken = token || getPreferredToken();
+  
+  // Generate a unique room code (retry if collision)
+  let roomCode;
+  let attempts = 0;
+  const maxAttempts = 5;
+  
+  while (attempts < maxAttempts) {
+    roomCode = generateRoomCode();
+    
+    // Check if code exists
+    const { data: existing } = await supabase
+      .from('rooms')
+      .select('id')
+      .eq('code', roomCode)
+      .single();
+    
+    if (!existing) break;
+    attempts++;
+  }
+  
+  if (attempts >= maxAttempts) {
+    throw new Error('Failed to generate unique room code');
+  }
+  
+  // Create the room
+  const { data: room, error: roomError } = await supabase
+    .from('rooms')
+    .insert({
+      code: roomCode,
+      host_id: playerId,
+      is_private: isPrivate,
+      max_players: maxPlayers,
+      status: 'waiting',
+      settings: {}
+    })
+    .select()
+    .single();
+  
+  if (roomError) {
+    throw new Error(`Failed to create room: ${roomError.message}`);
+  }
+  
+  // Add host as first player
+  const { data: player, error: playerError } = await supabase
+    .from('room_players')
+    .insert({
+      room_id: room.id,
+      player_id: playerId,
+      player_name: name,
+      token: playerToken,
+      player_index: 0,
+      is_host: true,
+      is_ai: false,
+      is_connected: true
+    })
+    .select()
+    .single();
+  
+  if (playerError) {
+    // Clean up room if player insert fails
+    await supabase.from('rooms').delete().eq('id', room.id);
+    throw new Error(`Failed to add host to room: ${playerError.message}`);
+  }
+  
+  return { room, player };
+}
+
+/**
+ * Join an existing room by code
+ * @param {string} roomCode - 6-character room code
+ * @param {Object} options - Join options
+ * @param {string} options.playerName - Player's name
+ * @param {string} options.token - Player's token choice
+ * @returns {Promise<{room: Object, player: Object, players: Object[]}>}
+ */
+export async function joinRoom(roomCode, { playerName, token } = {}) {
+  const playerId = getPlayerId();
+  const name = playerName || getPlayerName();
+  let playerToken = token || getPreferredToken();
+  
+  // Find the room
+  const { data: room, error: roomError } = await supabase
+    .from('rooms')
+    .select('*')
+    .eq('code', roomCode.toUpperCase())
+    .single();
+  
+  if (roomError || !room) {
+    throw new Error('Room not found');
+  }
+  
+  if (room.status !== 'waiting') {
+    throw new Error('Game has already started');
+  }
+  
+  // Get current players
+  const { data: existingPlayers, error: playersError } = await supabase
+    .from('room_players')
+    .select('*')
+    .eq('room_id', room.id)
+    .order('player_index');
+  
+  if (playersError) {
+    throw new Error(`Failed to get players: ${playersError.message}`);
+  }
+  
+  // Check if room is full
+  if (existingPlayers.length >= room.max_players) {
+    throw new Error('Room is full');
+  }
+  
+  // Check if player is already in room (reconnecting)
+  const existingPlayer = existingPlayers.find(p => p.player_id === playerId);
+  if (existingPlayer) {
+    // Update connection status
+    await supabase
+      .from('room_players')
+      .update({ is_connected: true, ai_takeover: false })
+      .eq('id', existingPlayer.id);
+    
+    return { room, player: existingPlayer, players: existingPlayers };
+  }
+  
+  // Check if requested token is taken, find alternative
+  const takenTokens = existingPlayers.map(p => p.token);
+  if (takenTokens.includes(playerToken)) {
+    const availableTokens = ['car', 'dog', 'hat', 'ship', 'boot', 'thimble', 'wheelbarrow', 'iron']
+      .filter(t => !takenTokens.includes(t));
+    if (availableTokens.length === 0) {
+      throw new Error('No tokens available');
+    }
+    playerToken = availableTokens[0];
+  }
+  
+  // Find next available player index
+  const usedIndices = existingPlayers.map(p => p.player_index).filter(i => i !== null);
+  let nextIndex = 0;
+  while (usedIndices.includes(nextIndex) && nextIndex < 6) {
+    nextIndex++;
+  }
+  
+  // Add player to room
+  const { data: player, error: joinError } = await supabase
+    .from('room_players')
+    .insert({
+      room_id: room.id,
+      player_id: playerId,
+      player_name: name,
+      token: playerToken,
+      player_index: nextIndex,
+      is_host: false,
+      is_ai: false,
+      is_connected: true
+    })
+    .select()
+    .single();
+  
+  if (joinError) {
+    throw new Error(`Failed to join room: ${joinError.message}`);
+  }
+  
+  return { room, player, players: [...existingPlayers, player] };
+}
+
+/**
+ * Leave a room
+ * @param {string} roomId - Room UUID
+ */
+export async function leaveRoom(roomId) {
+  const playerId = getPlayerId();
+  
+  // Get the player record
+  const { data: player } = await supabase
+    .from('room_players')
+    .select('*, rooms(*)')
+    .eq('room_id', roomId)
+    .eq('player_id', playerId)
+    .single();
+  
+  if (!player) return;
+  
+  // Remove player from room
+  await supabase
+    .from('room_players')
+    .delete()
+    .eq('id', player.id);
+  
+  // If host left, either transfer host or delete room
+  if (player.is_host) {
+    const { data: remainingPlayers } = await supabase
+      .from('room_players')
+      .select('*')
+      .eq('room_id', roomId)
+      .eq('is_ai', false)
+      .order('joined_at')
+      .limit(1);
+    
+    if (remainingPlayers && remainingPlayers.length > 0) {
+      // Transfer host to next player
+      const newHost = remainingPlayers[0];
+      await supabase
+        .from('room_players')
+        .update({ is_host: true })
+        .eq('id', newHost.id);
+      
+      await supabase
+        .from('rooms')
+        .update({ host_id: newHost.player_id })
+        .eq('id', roomId);
+    } else {
+      // No human players left, delete room
+      await supabase
+        .from('rooms')
+        .delete()
+        .eq('id', roomId);
+    }
+  }
+}
+
+/**
+ * Get list of public waiting rooms
+ * @returns {Promise<Object[]>}
+ */
+export async function getPublicRooms() {
+  const { data: rooms, error } = await supabase
+    .from('rooms')
+    .select(`
+      *,
+      room_players(count)
+    `)
+    .eq('status', 'waiting')
+    .eq('is_private', false)
+    .order('created_at', { ascending: false })
+    .limit(20);
+  
+  if (error) {
+    throw new Error(`Failed to get rooms: ${error.message}`);
+  }
+  
+  return rooms;
+}
+
+/**
+ * Get room details with players
+ * @param {string} roomId - Room UUID
+ * @returns {Promise<{room: Object, players: Object[]}>}
+ */
+export async function getRoomDetails(roomId) {
+  const { data: room, error: roomError } = await supabase
+    .from('rooms')
+    .select('*')
+    .eq('id', roomId)
+    .single();
+  
+  if (roomError) {
+    throw new Error(`Failed to get room: ${roomError.message}`);
+  }
+  
+  const { data: players, error: playersError } = await supabase
+    .from('room_players')
+    .select('*')
+    .eq('room_id', roomId)
+    .order('player_index');
+  
+  if (playersError) {
+    throw new Error(`Failed to get players: ${playersError.message}`);
+  }
+  
+  return { room, players };
+}
+
+/**
+ * Add an AI player to the room (host only)
+ * @param {string} roomId - Room UUID
+ * @param {string} aiDifficulty - AI difficulty level
+ * @returns {Promise<Object>}
+ */
+export async function addAIPlayer(roomId, aiDifficulty = 'ai_medium') {
+  const playerId = getPlayerId();
+  
+  // Verify caller is host
+  const { data: room } = await supabase
+    .from('rooms')
+    .select('*')
+    .eq('id', roomId)
+    .single();
+  
+  if (!room || room.host_id !== playerId) {
+    throw new Error('Only host can add AI players');
+  }
+  
+  // Get current players to find available index and token
+  const { data: existingPlayers } = await supabase
+    .from('room_players')
+    .select('*')
+    .eq('room_id', roomId);
+  
+  if (existingPlayers.length >= room.max_players) {
+    throw new Error('Room is full');
+  }
+  
+  // Find available token
+  const takenTokens = existingPlayers.map(p => p.token);
+  const availableTokens = ['car', 'dog', 'hat', 'ship', 'boot', 'thimble', 'wheelbarrow', 'iron']
+    .filter(t => !takenTokens.includes(t));
+  
+  // Find next available index
+  const usedIndices = existingPlayers.map(p => p.player_index);
+  let nextIndex = 0;
+  while (usedIndices.includes(nextIndex) && nextIndex < 6) {
+    nextIndex++;
+  }
+  
+  // AI player count for naming
+  const aiCount = existingPlayers.filter(p => p.is_ai).length + 1;
+  
+  const { data: aiPlayer, error } = await supabase
+    .from('room_players')
+    .insert({
+      room_id: roomId,
+      player_id: crypto.randomUUID(), // AI gets unique ID
+      player_name: `AI ${aiCount} (${aiDifficulty.replace('ai_', '').charAt(0).toUpperCase() + aiDifficulty.replace('ai_', '').slice(1)})`,
+      token: availableTokens[0],
+      player_index: nextIndex,
+      is_host: false,
+      is_ai: true,
+      is_connected: true
+    })
+    .select()
+    .single();
+  
+  if (error) {
+    throw new Error(`Failed to add AI: ${error.message}`);
+  }
+  
+  return aiPlayer;
+}
+
+/**
+ * Remove an AI player from the room (host only)
+ * @param {string} roomId - Room UUID
+ * @param {string} aiPlayerId - AI player's record ID
+ */
+export async function removeAIPlayer(roomId, aiPlayerId) {
+  const playerId = getPlayerId();
+  
+  // Verify caller is host
+  const { data: room } = await supabase
+    .from('rooms')
+    .select('*')
+    .eq('id', roomId)
+    .single();
+  
+  if (!room || room.host_id !== playerId) {
+    throw new Error('Only host can remove AI players');
+  }
+  
+  await supabase
+    .from('room_players')
+    .delete()
+    .eq('id', aiPlayerId)
+    .eq('is_ai', true);
+}
+
+/**
+ * Update room status (host only)
+ * @param {string} roomId - Room UUID
+ * @param {string} status - New status
+ */
+export async function updateRoomStatus(roomId, status) {
+  const playerId = getPlayerId();
+  
+  const { data: room } = await supabase
+    .from('rooms')
+    .select('host_id')
+    .eq('id', roomId)
+    .single();
+  
+  if (!room || room.host_id !== playerId) {
+    throw new Error('Only host can update room status');
+  }
+  
+  await supabase
+    .from('rooms')
+    .update({ status })
+    .eq('id', roomId);
+}
+
+/**
+ * Save game state to room (host only)
+ * @param {string} roomId - Room UUID
+ * @param {Object} gameState - Serialized game state
+ */
+export async function saveGameState(roomId, gameState) {
+  await supabase
+    .from('rooms')
+    .update({ game_state: gameState })
+    .eq('id', roomId);
+}
+
+export default {
+  createRoom,
+  joinRoom,
+  leaveRoom,
+  getPublicRooms,
+  getRoomDetails,
+  addAIPlayer,
+  removeAIPlayer,
+  updateRoomStatus,
+  saveGameState
+};

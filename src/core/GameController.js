@@ -55,6 +55,15 @@ export class GameController {
     
     this.isAnimating = false;
     
+    // Multiplayer properties
+    this.isMultiplayer = false;
+    this.isHost = false;
+    this.realtimeSync = null;
+    this.hostController = null;
+    this.clientController = null;
+    this.presenceManager = null;
+    this.roomId = null;
+    
     this.init();
   }
 
@@ -207,6 +216,112 @@ export class GameController {
     
     // Start first turn (game:started is emitted by GameState.initGame)
     this.startTurn();
+  }
+
+  /**
+   * Start a multiplayer game
+   * @param {Object} data - Multiplayer game data
+   * @param {Object} data.room - Room object from database
+   * @param {Object[]} data.players - Array of room players
+   * @param {boolean} data.isHost - Whether local player is the host
+   * @param {RealtimeSync} data.realtimeSync - Realtime sync instance
+   * @param {Object} data.initialState - Initial game state (for non-hosts)
+   */
+  async startMultiplayerGame(data) {
+    const { room, players, isHost, realtimeSync, initialState } = data;
+    
+    this.isMultiplayer = true;
+    this.isHost = isHost;
+    this.realtimeSync = realtimeSync;
+    this.roomId = room.id;
+    
+    // Import network controllers
+    const { HostController } = await import('../network/HostController.js');
+    const { ClientController } = await import('../network/ClientController.js');
+    const { PresenceManager } = await import('../network/PresenceManager.js');
+    
+    // Build the 3D world
+    this.buildGameWorld();
+    
+    // Convert room players to game player configs
+    const playerConfigs = players
+      .sort((a, b) => a.player_index - b.player_index)
+      .map(p => ({
+        name: p.player_name,
+        token: p.token,
+        type: p.is_ai ? 'ai_medium' : (p.is_host && isHost ? 'human' : 'remote'),
+        networkPlayerId: p.player_id
+      }));
+    
+    // Initialize game state
+    this.gameState = new GameState();
+    
+    if (isHost) {
+      // Host initializes the game
+      this.gameState.initGame(playerConfigs);
+      
+      // Set up presence manager
+      this.presenceManager = new PresenceManager(room.id, realtimeSync);
+      this.presenceManager.initialize(players, true, room.host_id);
+      
+      // Set up host controller
+      this.hostController = new HostController(room.id, realtimeSync, this.presenceManager);
+      this.hostController.initialize(this, players);
+      
+      // Create tokens, AI controllers, and managers
+      this.setupGameEntities();
+      
+      // Set HUD to multiplayer mode with network player IDs
+      this.hud.setMultiplayerMode(true, this.gameState.players);
+      
+      // Broadcast initial state to clients
+      this.hostController.startGame();
+      
+      // Start first turn
+      this.startTurn();
+      
+    } else {
+      // Client receives initial state from host
+      if (initialState) {
+        this.gameState.fromJSON(initialState);
+      } else {
+        // Wait for initial state if not provided
+        this.gameState.initGame(playerConfigs);
+      }
+      
+      // Set up client controller
+      this.clientController = new ClientController(room.id, realtimeSync);
+      this.clientController.initialize(this, players);
+      
+      // Create tokens and managers (no AI - host runs AI)
+      this.setupMultiplayerClientEntities();
+      
+      // Set HUD to multiplayer mode
+      this.hud.setMultiplayerMode(true, this.gameState.players);
+      
+      // Sync visuals
+      this.syncLoadedVisuals();
+      
+      // Show current turn
+      eventBus.emit('turn:started', { 
+        player: this.gameState.getCurrentPlayer(), 
+        turnNumber: this.gameState.turnNumber 
+      });
+    }
+    
+    console.log(`Multiplayer game started as ${isHost ? 'HOST' : 'CLIENT'}`);
+  }
+
+  /**
+   * Set up entities for multiplayer client (no AI controllers)
+   */
+  setupMultiplayerClientEntities() {
+    this.gameState.players.forEach(player => {
+      this.tokenRenderer.createToken(player);
+    });
+    
+    this.tradeManager = new TradeManager(this.gameState);
+    this.propertyPanel.setGameState(this.gameState);
   }
 
   // Load a saved game from a slot
@@ -417,6 +532,15 @@ export class GameController {
   handleUIDiceRoll() {
     const player = this.gameState.getCurrentPlayer();
     if (player.isAI()) return;
+    
+    // In multiplayer as a client, send action to host instead of executing locally
+    if (this.isMultiplayer && !this.isHost) {
+      if (this.clientController) {
+        this.clientController.rollDice();
+      }
+      return;
+    }
+    
     this.handleRollDice();
   }
 
@@ -551,6 +675,14 @@ export class GameController {
   }
 
   handleBuyProperty(position) {
+    // In multiplayer as a client, send action to host
+    if (this.isMultiplayer && !this.isHost) {
+      if (this.clientController) {
+        this.clientController.buyProperty();
+      }
+      return;
+    }
+    
     const success = this.gameState.buyProperty(position);
     
     if (success) {
@@ -563,16 +695,40 @@ export class GameController {
   }
 
   handleAuction(position) {
+    // In multiplayer as a client, send action to host
+    if (this.isMultiplayer && !this.isHost) {
+      if (this.clientController) {
+        this.clientController.startAuction();
+      }
+      return;
+    }
+    
     // Start proper auction
     this.gameState.declineToBuy();
   }
 
   handleAuctionBid(playerId, amount) {
+    // In multiplayer as a client, send action to host
+    if (this.isMultiplayer && !this.isHost) {
+      if (this.clientController) {
+        this.clientController.placeBid(amount);
+      }
+      return;
+    }
+    
     this.gameState.handleAuctionBid(playerId, amount);
     this.checkAuctionComplete();
   }
 
   handleAuctionPass(playerId) {
+    // In multiplayer as a client, send action to host
+    if (this.isMultiplayer && !this.isHost) {
+      if (this.clientController) {
+        this.clientController.passAuction();
+      }
+      return;
+    }
+    
     this.gameState.handleAuctionPass(playerId);
     this.checkAuctionComplete();
   }
@@ -666,6 +822,15 @@ export class GameController {
     // (e.g., AI timeout + UI click) from skipping the next player's turn.
     if (this.gameState.turnPhase !== TURN_PHASES.POST_ROLL) return;
     if (this.gameState.awaitingDebt) return; // debt modal must be resolved
+    
+    // In multiplayer as a client, send action to host instead of executing locally
+    if (this.isMultiplayer && !this.isHost) {
+      if (this.clientController) {
+        this.clientController.endTurn();
+      }
+      return;
+    }
+    
     this.gameState.endTurn();
     this.startTurn();
   }
@@ -684,6 +849,24 @@ export class GameController {
   }
   
   handleJailDecision(data) {
+    // In multiplayer as a client, send action to host
+    if (this.isMultiplayer && !this.isHost) {
+      if (this.clientController) {
+        switch (data.action) {
+          case 'roll':
+            this.clientController.rollForJail();
+            break;
+          case 'pay':
+            this.clientController.payJailFine();
+            break;
+          case 'use_card':
+            this.clientController.useJailCard();
+            break;
+        }
+      }
+      return;
+    }
+    
     const player = this.gameState.getCurrentPlayer();
     
     switch (data.action) {
@@ -781,12 +964,28 @@ export class GameController {
   }
 
   handleBuildHouse(position) {
+    // In multiplayer as a client, send action to host
+    if (this.isMultiplayer && !this.isHost) {
+      if (this.clientController) {
+        this.clientController.buildHouse(position);
+      }
+      return;
+    }
+    
     const { name } = BOARD_SPACES[position];
     const ok = this.gameState.buyHouse(position);
     this.hud.showMessage(ok ? `Built on ${name}!` : `Can't build on ${name} right now`);
   }
 
   handleSellHouse(position) {
+    // In multiplayer as a client, send action to host
+    if (this.isMultiplayer && !this.isHost) {
+      if (this.clientController) {
+        this.clientController.sellHouse(position);
+      }
+      return;
+    }
+    
     const { name } = BOARD_SPACES[position];
     const groupSale = this.gameState.propertyManager.needsGroupSale(position);
     const ok = this.gameState.sellHouse(position);
@@ -797,12 +996,28 @@ export class GameController {
   }
 
   handleMortgage(position) {
+    // In multiplayer as a client, send action to host
+    if (this.isMultiplayer && !this.isHost) {
+      if (this.clientController) {
+        this.clientController.mortgage(position);
+      }
+      return;
+    }
+    
     const { name, mortgage } = BOARD_SPACES[position];
     const ok = this.gameState.mortgageProperty(position);
     this.hud.showMessage(ok ? `Mortgaged ${name} for $${mortgage}` : `Can't mortgage ${name}`);
   }
 
   handleUnmortgage(position) {
+    // In multiplayer as a client, send action to host
+    if (this.isMultiplayer && !this.isHost) {
+      if (this.clientController) {
+        this.clientController.unmortgage(position);
+      }
+      return;
+    }
+    
     const { name, mortgage } = BOARD_SPACES[position];
     const ok = this.gameState.unmortgageProperty(position);
     this.hud.showMessage(ok ? `Unmortgaged ${name} for $${Math.floor(mortgage * 1.1)}` : `Can't unmortgage ${name}`);
