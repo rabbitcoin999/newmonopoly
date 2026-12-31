@@ -6,7 +6,8 @@ import {
   addAIPlayer, 
   removeAIPlayer,
   updateRoomStatus,
-  getPlayerId
+  getPlayerId,
+  supabase
 } from '../network/index.js';
 import { RealtimeSync } from '../network/RealtimeSync.js';
 import EventBus from '../utils/EventBus.js';
@@ -32,6 +33,7 @@ export class WaitingRoom {
     this.isHost = false;
     this.realtimeSync = null;
     this.playerId = getPlayerId();
+    this.dbSubscription = null;
     
     this.init();
   }
@@ -79,6 +81,9 @@ export class WaitingRoom {
     
     await this.realtimeSync.connect(isHost);
     
+    // Subscribe to room_players table changes (for host to see joins)
+    this.subscribeToPlayerChanges();
+    
     // If not host, fetch current players
     if (!isHost) {
       await this.refreshPlayers();
@@ -87,6 +92,78 @@ export class WaitingRoom {
     // Broadcast player list update if host
     if (isHost) {
       this.broadcastPlayers();
+    }
+  }
+  
+  /**
+   * Subscribe to database changes on room_players table
+   * This ensures host sees when players join/leave
+   */
+  subscribeToPlayerChanges() {
+    if (!this.room) return;
+    
+    // Clean up existing subscription
+    if (this.dbSubscription) {
+      supabase.removeChannel(this.dbSubscription);
+    }
+    
+    this.dbSubscription = supabase
+      .channel(`room_players:${this.room.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*', // Listen to INSERT, UPDATE, DELETE
+          schema: 'public',
+          table: 'room_players',
+          filter: `room_id=eq.${this.room.id}`
+        },
+        (payload) => {
+          console.log('Room players changed:', payload);
+          this.handlePlayerDbChange(payload);
+        }
+      )
+      .subscribe();
+  }
+  
+  /**
+   * Handle database change on room_players
+   */
+  async handlePlayerDbChange(payload) {
+    const { eventType, new: newRecord, old: oldRecord } = payload;
+    
+    if (eventType === 'INSERT') {
+      // A new player joined - add to list if not already there
+      if (newRecord && !this.players.find(p => p.id === newRecord.id)) {
+        this.players.push(newRecord);
+        this.updatePlayersList();
+        this.updateHostControls();
+        // Broadcast to sync all clients
+        if (this.isHost) {
+          this.broadcastPlayers();
+        }
+      }
+    } else if (eventType === 'DELETE') {
+      // A player left - remove from list
+      if (oldRecord) {
+        this.players = this.players.filter(p => p.id !== oldRecord.id);
+        this.updatePlayersList();
+        this.updateHostControls();
+        if (this.isHost) {
+          this.broadcastPlayers();
+        }
+      }
+    } else if (eventType === 'UPDATE') {
+      // Player data updated - refresh the player
+      if (newRecord) {
+        const index = this.players.findIndex(p => p.id === newRecord.id);
+        if (index >= 0) {
+          this.players[index] = newRecord;
+        } else {
+          this.players.push(newRecord);
+        }
+        this.updatePlayersList();
+        this.updateHostControls();
+      }
     }
   }
 
@@ -270,6 +347,12 @@ export class WaitingRoom {
         this.realtimeSync = null;
       }
       
+      // Unsubscribe from database changes
+      if (this.dbSubscription) {
+        supabase.removeChannel(this.dbSubscription);
+        this.dbSubscription = null;
+      }
+      
       // Leave the room
       await leaveRoom(this.room.id);
       
@@ -311,6 +394,10 @@ export class WaitingRoom {
     if (this.realtimeSync) {
       this.realtimeSync.disconnect();
       this.realtimeSync = null;
+    }
+    if (this.dbSubscription) {
+      supabase.removeChannel(this.dbSubscription);
+      this.dbSubscription = null;
     }
   }
 }
