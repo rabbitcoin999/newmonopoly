@@ -40,6 +40,39 @@ export class HUD {
     eventBus.on('player:bankrupt', (data) => {
       const to = data.creditor ? ` Property goes to ${data.creditor.name}.` : ' Assets return to the bank.';
       this.showMessage(`💀 ${data.player.name} is bankrupt!${to}`, 4000);
+      // The estate cash moves without a dedicated display event on some
+      // paths - refresh so the creditor's new balance shows immediately
+      this.updateCurrentPlayerDisplay();
+      this.renderAllPlayers();
+    });
+
+    // Passing GO always pays $200 - some paths announce it through this
+    // event alone, so refresh the money displays here too
+    eventBus.on('player:passedGo', () => {
+      this.updateCurrentPlayerDisplay();
+      this.renderAllPlayers();
+    });
+
+    // Trading moves money without player:moneyChanged events - refresh the
+    // money displays when a trade's assets change hands
+    eventBus.on('trade:executed', () => {
+      this.updateCurrentPlayerDisplay();
+      this.renderAllPlayers();
+    });
+
+    // Trade notices (host emits these locally; clients replay them from the
+    // snapshot event log). Players directly involved get the trade modal too.
+    eventBus.on('trade:proposed', (data) => {
+      this.showMessage(`🤝 ${data.fromName} proposes a trade to ${data.toName}...`, 3000);
+    });
+    eventBus.on('trade:resolved', (data) => {
+      const messages = {
+        accepted: `✅ Trade between ${data.fromName} and ${data.toName} accepted!`,
+        rejected: `❌ ${data.toName} rejected ${data.fromName}'s trade`,
+        cancelled: `🚫 Trade between ${data.fromName} and ${data.toName} cancelled`,
+        expired: `⏰ ${data.fromName}'s trade offer expired`
+      };
+      this.showMessage(messages[data.result] || `Trade between ${data.fromName} and ${data.toName} is off`, 3000);
     });
     
     // Multiplayer connection events
@@ -230,7 +263,7 @@ export class HUD {
    * @param {Player} player the player whose turn it is
    * @param {string} [turnPhase] POST_ROLL shows "End Turn" instead of "Roll Dice"
    * @param {Object} [options]
-   * @param {'buy'|'auction'|'debt'|'jail'|null} [options.pendingDecision]
+   * @param {'buy'|'auction'|'debt'|'jail'|'trade'|null} [options.pendingDecision]
    *   a prompt is still waiting for this human's answer: keep both buttons disabled
    */
   renderTurnPanel(player, turnPhase = null, options = {}) {

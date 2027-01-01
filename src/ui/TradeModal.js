@@ -9,9 +9,10 @@ export class TradeModal {
   constructor() {
     this.createModal();
     this.isActive = false;
-    this.trade = null;
-    this.mode = 'create'; // 'create' or 'review'
-    
+    this.trade = null;       // TradeOffer being built (create mode)
+    this.pendingTrade = null; // plain pendingTrade snapshot (pending mode)
+    this.mode = 'create'; // 'create', 'review' or 'pending'
+
     this.setupEventListeners();
   }
 
@@ -117,6 +118,7 @@ export class TradeModal {
     this.trade = data.trade;
     this.mode = 'review';
     this.renderReviewMode();
+    this.submitBtn.classList.remove('hidden');
 
     // The Accept/Reject buttons belong to the RESPONDER only. When the
     // offer was sent to an AI, the AI decides (the modal closes via
@@ -155,10 +157,12 @@ export class TradeModal {
     this.offerJail.value = 0;
     this.requestJail.value = 0;
     
-    // Show create buttons
+    // Show create buttons (Submit was hidden while a pending trade waited)
     this.createButtons.classList.remove('hidden');
+    this.submitBtn.classList.remove('hidden');
     this.reviewButtons.classList.add('hidden');
-    
+    this.aiWaiting.classList.add('hidden');
+
     // Enable inputs
     this.offerMoney.disabled = false;
     this.requestMoney.disabled = false;
@@ -250,6 +254,72 @@ export class TradeModal {
     }
   }
 
+  /**
+   * Rebuild the modal from the authoritative pendingTrade in a snapshot.
+   * Called on every state update (and therefore after a reconnect), so a lost
+   * propose or reply can never leave anyone stuck: the next snapshot always
+   * puts the modal back into the right state.
+   * @param {Object} trade plain pendingTrade (seat indexes + numbers)
+   * @param {Player[]} players live players of the local state
+   * @param {number|null} localSeat seat this browser controls
+   */
+  showPendingTrade(trade, players, localSeat) {
+    const fromPlayer = players[trade.fromPlayer];
+    const toPlayer = players[trade.toPlayer];
+    if (!fromPlayer || !toPlayer) {
+      this.hide();
+      return;
+    }
+
+    const isResponder = localSeat === trade.toPlayer;
+    const isProposer = localSeat === trade.fromPlayer;
+
+    // Everyone else only gets the short HUD notice (replayed from the
+    // snapshot event log) - never a modal they cannot act on or close.
+    if (!isResponder && !isProposer) {
+      if (this.mode === 'pending') this.hide();
+      return;
+    }
+
+    this.pendingTrade = trade;
+    this.mode = 'pending';
+
+    // Read-only summary of the offer, built from plain data
+    this.offerTitle.textContent = `${fromPlayer.name} Offers`;
+    this.requestTitle.textContent = `${fromPlayer.name} Requests`;
+    this.renderSelectedProperties(trade.offering.properties, this.offerProperties);
+    this.renderSelectedProperties(trade.requesting.properties, this.requestProperties);
+    this.offerMoney.value = trade.offering.money;
+    this.requestMoney.value = trade.requesting.money;
+    this.offerJail.value = trade.offering.jailCards;
+    this.requestJail.value = trade.requesting.jailCards;
+    this.offerMoney.disabled = true;
+    this.requestMoney.disabled = true;
+    this.offerJail.disabled = true;
+    this.requestJail.disabled = true;
+
+    // Only the responder sees Accept/Reject; the proposer sees "waiting" with
+    // Cancel; everyone else gets a short HUD notice instead of this modal.
+    this.createButtons.classList.toggle('hidden', !isProposer);
+    // While waiting the proposer only keeps the Cancel button
+    this.submitBtn.classList.toggle('hidden', isProposer);
+    this.reviewButtons.classList.toggle('hidden', !isResponder);
+    this.aiWaiting.classList.toggle('hidden', !isProposer);
+    if (isProposer) {
+      this.aiWaiting.textContent = `⏳ Waiting for ${toPlayer.name} to respond...`;
+    }
+
+    this.show();
+  }
+
+  /**
+   * Close the modal only if it is showing a pending trade. A create-mode
+   * modal (the user is still building an offer) is left alone.
+   */
+  hideIfPending() {
+    if (this.mode === 'pending') this.hide();
+  }
+
   onPropertyToggle(e, type, position) {
     if (type === 'offer') {
       if (e.target.checked) {
@@ -311,6 +381,9 @@ export class TradeModal {
     this.modal.classList.add('hidden');
     this.isActive = false;
     this.trade = null;
+    this.pendingTrade = null;
+    this.mode = 'create';
+    this.submitBtn.classList.remove('hidden');
   }
 }
 

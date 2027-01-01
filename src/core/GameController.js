@@ -31,7 +31,7 @@ import { delay } from '../utils/Helpers.js';
 import { HostWatcher } from '../network/HostWatcher.js';
 import { showHostDisconnectedAndExit } from '../network/hostDisconnect.js';
 import { clearLastRoomCode } from '../network/LastRoom.js';
-import { shouldProcessCardAcknowledgment } from '../network/multiplayerState.js';
+import { shouldProcessCardAcknowledgment, getPendingDecisionForLocal } from '../network/multiplayerState.js';
 
 export class GameController {
   constructor() {
@@ -269,13 +269,13 @@ export class GameController {
     // run its AI timers (it only mirrors the host's auction).
     this.auctionModal.disableAILogic = !isHost;
 
-    // Trading is not synchronised across browsers yet - keep it out of
-    // online games so it cannot desync the two clients.
+    // Trading IS available online: the host is authoritative (see
+    // HostController) and the trade UI rebuilds from every snapshot.
     if (this.propertyPanel?.tradeBtn) {
-      this.propertyPanel.tradeBtn.disabled = true;
-      this.propertyPanel.tradeBtn.title = 'Trading is not available in online games yet';
+      this.propertyPanel.tradeBtn.disabled = false;
+      this.propertyPanel.tradeBtn.title = '';
     }
-    
+
     // Import network controllers
     const { HostController } = await import('../network/HostController.js');
     const { ClientController } = await import('../network/ClientController.js');
@@ -784,6 +784,7 @@ export class GameController {
     if (this.isAnimating) return;
     if (this.gameState.turnPhase !== TURN_PHASES.PRE_ROLL) return;
     if (this.gameState.awaitingDebt) return; // debt modal must be resolved first
+    if (this.gameState.pendingTrade) return; // waiting on a trade answer
     
     const player = this.gameState.getCurrentPlayer();
     
@@ -1162,6 +1163,7 @@ export class GameController {
     // (e.g., AI timeout + UI click) from skipping the next player's turn.
     if (this.gameState.turnPhase !== TURN_PHASES.POST_ROLL) return;
     if (this.gameState.awaitingDebt) return; // debt modal must be resolved
+    if (this.gameState.pendingTrade) return; // waiting on a trade answer
     
     // In multiplayer as a client, send action to host instead of executing locally
     if (this.isMultiplayer && !this.isHost) {
@@ -1375,6 +1377,12 @@ export class GameController {
   }
 
   submitTrade() {
+    // Online: send plain offer data to the host, which owns the pendingTrade
+    if (this.isMultiplayer) {
+      this.submitTradeOnline();
+      return;
+    }
+
     const result = this.tradeManager.submitTrade();
     if (!result.success) {
       this.hud.showMessage(result.reason);
@@ -1411,11 +1419,80 @@ export class GameController {
     // For human players, the TradeModal will show the review UI
   }
 
+  /**
+   * Online submit: build the plain offer payload ({ toPlayerIndex,
+   * offering, requesting } - never Player objects) and hand it to the host.
+   * The host takes the proposer's seat from the sender's player ID, so no
+   * "from" field is sent.
+   */
+  submitTradeOnline() {
+    const trade = this.tradeModal?.trade;
+    if (!trade || !this.gameState) return;
+
+    // Cheap local pre-check so obviously invalid offers never reach the host
+    const validation = trade.isValid(this.gameState.propertyManager);
+    if (!validation.valid) {
+      this.hud.showMessage(validation.reason);
+      return;
+    }
+
+    const payload = {
+      toPlayerIndex: trade.toPlayer.id,
+      offering: {
+        properties: [...trade.offering.properties],
+        money: trade.offering.money,
+        jailCards: trade.offering.jailCards
+      },
+      requesting: {
+        properties: [...trade.requesting.properties],
+        money: trade.requesting.money,
+        jailCards: trade.requesting.jailCards
+      }
+    };
+
+    // The modal stays open until the next snapshot swaps it for the
+    // "waiting" view - if the propose is lost the offer can simply be
+    // submitted again.
+    if (this.isHost) {
+      this.hostController?.executeLocalAction('TRADE_PROPOSE', payload);
+    } else {
+      this.clientController?.proposeTrade(payload);
+    }
+  }
+
   cancelTrade() {
+    if (this.isMultiplayer) {
+      this.cancelTradeOnline();
+      return;
+    }
     this.tradeManager.cancelTrade();
   }
 
+  cancelTradeOnline() {
+    const pending = this.gameState?.pendingTrade;
+    const isWaiting = this.tradeModal?.mode === 'pending' &&
+                      pending &&
+                      pending.fromPlayer === this.localPlayerIndex;
+    if (isWaiting) {
+      const id = pending.id;
+      if (this.isHost) {
+        this.hostController?.executeLocalAction('TRADE_CANCEL', { id });
+      } else {
+        this.clientController?.cancelTrade(id);
+      }
+    }
+    // A locally built offer (create mode) is cancelled locally; a lost
+    // network cancel is corrected by the next snapshot, which reopens the
+    // waiting view.
+    this.tradeModal?.hideIfPending();
+  }
+
   acceptTrade(decidedByAI = false) {
+    if (this.isMultiplayer) {
+      this.respondTradeOnline('ACCEPT');
+      return;
+    }
+
     // Only the RESPONDER may accept. A human clicking Accept on their own
     // offer must never override the AI's pending decision.
     const trade = this.tradeManager.currentTrade;
@@ -1430,12 +1507,69 @@ export class GameController {
   }
 
   rejectTrade(decidedByAI = false) {
+    if (this.isMultiplayer) {
+      this.respondTradeOnline('REJECT');
+      return;
+    }
+
     const trade = this.tradeManager.currentTrade;
     if (!decidedByAI && trade && trade.toPlayer.isAI()) return;
 
     const result = this.tradeManager.rejectTrade();
     if (result.success && !decidedByAI) {
       this.hud.showMessage('Trade rejected');
+    }
+  }
+
+  /**
+   * Online accept/reject: only the responder may send it, and it carries the
+   * pending trade's id so a stale reply can never execute the wrong trade.
+   * @param {'ACCEPT'|'REJECT'} action
+   */
+  respondTradeOnline(action) {
+    const pending = this.gameState?.pendingTrade;
+    if (!pending || pending.toPlayer !== this.localPlayerIndex) return;
+
+    const id = pending.id;
+    if (this.isHost) {
+      this.hostController?.executeLocalAction(`TRADE_${action}`, { id });
+    } else if (action === 'ACCEPT') {
+      this.clientController?.acceptTrade(id);
+    } else {
+      this.clientController?.rejectTrade(id);
+    }
+  }
+
+  /**
+   * Rebuild the trade UI from the authoritative pendingTrade. Called on every
+   * snapshot (clients) and after every host-side trade decision, and therefore
+   * after a realtime reconnect as well: whatever happened while offline, the
+   * next snapshot puts every screen back into a consistent state.
+   */
+  syncTradeModalFromState() {
+    if (!this.isMultiplayer || !this.gameState) return;
+
+    const trade = this.gameState.pendingTrade;
+    if (!trade) {
+      this.tradeModal?.hideIfPending();
+    } else {
+      this.tradeModal?.showPendingTrade(
+        trade, this.gameState.players, this.localPlayerIndex
+      );
+    }
+    // One trade at a time: the Trade button is greyed out while an offer
+    // waits for a response
+    this.propertyPanel?.setTradeBlocked?.(!!trade);
+
+    // The host's HUD is event-driven (unlike clients, which re-render the
+    // panel on every snapshot), so refresh it while a trade blocks roll/end
+    // turn for the local seat.
+    if (this.isHost) {
+      const player = this.gameState.getCurrentPlayer();
+      const pendingDecision = getPendingDecisionForLocal(
+        this.gameState, this.localPlayerIndex
+      );
+      this.hud?.renderTurnPanel(player, this.gameState.turnPhase, { pendingDecision });
     }
   }
 
