@@ -61,6 +61,11 @@ export class ClientController {
     // to us while we were offline and the host is now waiting). Replaces the
     // waiting room's lobby-recovery handler on the same channel.
     this.realtimeSync.onReconnect = () => {
+      // An answer sent while offline never reached the host, and the snapshot
+      // that still shows the pending decision must reopen the prompt (Roll
+      // Dice stays gated on it): clear the once-per-landing guards first.
+      this.unownedPromptKey = null;
+      this.auctionKey = null;
       this.realtimeSync.requestState();
     };
     

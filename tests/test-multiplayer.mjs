@@ -1847,5 +1847,111 @@ console.log('\n--- in-game reconnect sync (turn deadlock fix) ---');
   }
 }
 
+console.log('\n--- reconnect reopens lost pending prompts ---');
+
+// The reconnect handler must clear the once-per-landing prompt guards BEFORE
+// asking for the snapshot, so a buy/auction answer lost in the blackout can
+// be asked again.
+{
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = makeFakeStorage({ monopoly_player_id: 'net-local' });
+  try {
+    let keysAtRequest = null;
+    const realtimeSync = {
+      onStateUpdate: null,
+      onGameStarted: null,
+      onReconnect: null,
+      requestStateCalls: 0,
+      requestState() {
+        this.requestStateCalls++;
+        keysAtRequest = {
+          unowned: cc.unownedPromptKey,
+          auction: cc.auctionKey
+        };
+      }
+    };
+    const cc = new ClientController('room-1', realtimeSync);
+    cc.initialize({ gameState: newGame() }, [{ player_id: 'net-local', player_index: 0 }]);
+
+    // Prompt guards left over from before the connection dropped.
+    cc.unownedPromptKey = '3:1';
+    cc.auctionKey = '19:1:100:human';
+
+    realtimeSync.onReconnect();
+
+    check('reconnect: prompts guards cleared before the snapshot request',
+      keysAtRequest.unowned === null && keysAtRequest.auction === null);
+    check('reconnect: snapshot requested exactly once',
+      realtimeSync.requestStateCalls === 1);
+  } finally {
+    globalThis.localStorage = previousStorage;
+  }
+}
+
+// End to end: the guest pressed Buy while offline, the action never reached
+// the host, and the reconnect snapshot still shows the pending decision ->
+// the buy popup must reopen and Roll Dice must stay gated on it.
+{
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = makeFakeStorage({ monopoly_player_id: 'net-local' });
+  try {
+    const gs = newGame(['Host', 'Guest'], ['human', 'remote']);
+    gs.applyLocalSeat(1);
+    gs.currentPlayerIndex = 1;
+    gs.turnPhase = TURN_PHASES.ACTION;
+    gs.players[1].position = 1; // Mediterranean Avenue, unowned
+
+    const gc = {
+      gameState: gs,
+      propertyPanel: null,
+      propertyPopup: { popup: { classList: { contains: () => true } }, hide() {} },
+      jailModal: { show() {}, hide() {} },
+      debtModal: { isActive: false, show() {}, hide() {} },
+      auctionModal: { show() {}, hide() {} },
+      hud: {
+        renders: [],
+        renderTurnPanel(player, phase, options) {
+          this.renders.push({ player, phase, pendingDecision: options?.pendingDecision ?? null });
+        }
+      },
+      syncLoadedVisuals() {}
+    };
+    const realtimeSync = {
+      onStateUpdate: null,
+      onGameStarted: null,
+      onReconnect: null,
+      requestState() {}
+    };
+
+    const cc = new ClientController('room-1', realtimeSync);
+    cc.initialize(gc, [
+      { player_id: 'net-host', player_index: 0 },
+      { player_id: 'net-local', player_index: 1 }
+    ]);
+    cc.syncInitialState();
+
+    // The popup was shown before the connection dropped, so the guard is set.
+    cc.unownedPromptKey = `${gs.turnNumber}:1`;
+
+    const unownedEvents = [];
+    const unsub = EventBus.on('property:unowned', (data) => unownedEvents.push(data));
+    try {
+      realtimeSync.onReconnect(); // clears the guards + requests the snapshot
+      realtimeSync.onStateUpdate({ state: gs.toJSON() }); // host snapshot: buy still pending
+
+      check('reconnect: pending buy prompt reopens after a lost action',
+        unownedEvents.length === 1 && unownedEvents[0].player.id === 1 &&
+        unownedEvents[0].space.name === 'Mediterranean Avenue' &&
+        unownedEvents[0].price === 60);
+      check('reconnect: roll dice stays gated on the reopened buy decision',
+        gc.hud.renders[gc.hud.renders.length - 1].pendingDecision === 'buy');
+    } finally {
+      unsub();
+    }
+  } finally {
+    globalThis.localStorage = previousStorage;
+  }
+}
+
 console.log(failures === 0 ? '\nALL TESTS PASSED' : `\n${failures} TEST(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);
