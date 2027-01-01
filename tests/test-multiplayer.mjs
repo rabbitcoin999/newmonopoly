@@ -1487,11 +1487,13 @@ console.log('\n--- LastRoom + hostDisconnect ---');
       reload: () => reloads++
     });
 
-    check('hostDisconnect: clears last room code', getLastRoomCode(globalStore) === null);
+    check('hostDisconnect: keeps the last room code for rejoin',
+      getLastRoomCode(globalStore) === 'ABC123');
     check('hostDisconnect: shows overlay',
       children.length === 1 &&
       children[0].id === 'host-disconnected-overlay' &&
-      children[0].innerHTML.includes('Host disconnected'));
+      children[0].innerHTML.includes('Host disconnected') &&
+      children[0].innerHTML.includes('Rejoin last game'));
     check('hostDisconnect: schedules return to main menu', scheduled?.ms === 250);
     scheduled.fn();
     check('hostDisconnect: timer triggers reload', reloads === 1);

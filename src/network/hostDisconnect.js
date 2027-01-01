@@ -2,8 +2,6 @@
 // There is no host migration: the only safe recovery is returning to the
 // main menu with all multiplayer state reset (a page reload does that).
 
-import { clearLastRoomCode } from './LastRoom.js';
-
 const RELOAD_DELAY_MS = 2000;
 
 /**
@@ -16,9 +14,11 @@ export function showHostDisconnectedAndExit({
   reloadDelayMs = RELOAD_DELAY_MS,
   reload = null
 } = {}) {
-  // The game cannot be resumed without its host, so do not let the refreshed
-  // page offer "Rejoin last game" for it.
-  clearLastRoomCode();
+  // The last room code is deliberately KEPT: the host's disconnect may be a
+  // temporary connection drop and the game can continue when they return.
+  // The main menu then offers "Rejoin last game" so a kicked player can get
+  // back into the running game (a rejoin without a live host fails with a
+  // clear message after a short wait).
 
   const doReload = typeof reload === 'function'
     ? reload
@@ -37,7 +37,8 @@ export function showHostDisconnectedAndExit({
     overlay.innerHTML = `
       <div class="modal-content">
         <h2>Host disconnected</h2>
-        <p>The host has left the game. Returning to the main menu...</p>
+        <p>The host has left the game. Returning to the main menu...<br>
+        If the host returns, use "Rejoin last game" to get back in.</p>
         <button id="host-disconnected-menu-btn" class="action-btn primary">Return to Main Menu</button>
       </div>
     `;
