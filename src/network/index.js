@@ -15,6 +15,7 @@ export {
   removeDisconnectedLobbyPlayer,
   getPublicRooms, 
   getRoomDetails,
+  getRoomRecoveryState,
   addAIPlayer,
   removeAIPlayer,
   updateRoomStatus,
