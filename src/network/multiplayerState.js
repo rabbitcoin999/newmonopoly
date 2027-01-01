@@ -196,7 +196,77 @@ export function resolveSnapshotEvent(gameState, record) {
     };
   }
 
+  // Board notices (buys, jail, GO salary, buildings, mortgages): replayed as
+  // a pre-formatted game:notice toast so only clients show them - the host
+  // already toasts these from its own controller code paths.
+  const notice = buildBoardNotice(gameState, record.event, data);
+  if (notice !== null) {
+    return { event: 'game:notice', data: { message: notice } };
+  }
+
   return null;
+}
+
+/**
+ * Format a recorded board event into display text, or null when the record
+ * is not a board notice or references players that no longer exist.
+ */
+function buildBoardNotice(gameState, event, data) {
+  const byId = (id) => gameState.players.find(p => p.id === id) || null;
+  const spaceName = (position) =>
+    (Number.isInteger(position) && BOARD_SPACES[position]?.name) || 'Property';
+
+  switch (event) {
+    case 'property:bought': {
+      const player = byId(data.player);
+      if (!player) return null;
+      return data.viaAuction
+        ? `${player.name} won ${spaceName(data.position)} at auction for $${data.price}`
+        : `${player.name} bought ${spaceName(data.position)}!`;
+    }
+    case 'player:passedGo': {
+      const player = byId(data.player);
+      if (!player) return null;
+      return `${player.name} passed GO! Collect $200`;
+    }
+    case 'player:sentToJail': {
+      const player = byId(data.player);
+      if (!player) return null;
+      return `${player.name} was sent to Jail!`;
+    }
+    case 'player:leftJail': {
+      const player = byId(data.player);
+      if (!player) return null;
+      if (data.method === 'paid') return `${player.name} paid $50 bail`;
+      if (data.method === 'card') return `${player.name} used a Get Out of Jail card`;
+      if (data.method === 'doubles') return `${player.name} rolled doubles and left jail`;
+      return `${player.name} was forced out of jail`;
+    }
+    case 'house:built': {
+      const player = byId(data.player);
+      if (!player) return null;
+      return data.isHotel
+        ? `${player.name} built a hotel on ${spaceName(data.position)}`
+        : `${player.name} built a house on ${spaceName(data.position)}`;
+    }
+    case 'house:sold': {
+      const player = byId(data.player);
+      if (!player) return null;
+      return `${player.name} sold a building from ${spaceName(data.position)}`;
+    }
+    case 'property:mortgaged': {
+      const player = byId(data.player);
+      if (!player) return null;
+      return `${player.name} mortgaged ${spaceName(data.position)}`;
+    }
+    case 'property:unmortgaged': {
+      const player = byId(data.player);
+      if (!player) return null;
+      return `${player.name} unmortgaged ${spaceName(data.position)}`;
+    }
+    default:
+      return null;
+  }
 }
 
 /**

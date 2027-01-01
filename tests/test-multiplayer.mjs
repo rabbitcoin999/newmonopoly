@@ -1953,5 +1953,76 @@ console.log('\n--- reconnect reopens lost pending prompts ---');
   }
 }
 
+console.log('\n--- board notices reach clients via the snapshot event log ---');
+
+// Host-side actions record player-visible notices (buys, jail, GO salary,
+// buildings, mortgages) so clients can replay them as toasts.
+{
+  const hostState = newGame(['Host', 'Guest'], ['human', 'remote']);
+  const pm = hostState.propertyManager;
+  const host = hostState.players[0];
+
+  hostState.currentPlayerIndex = 0;
+  hostState.buyProperty(1);            // buy Mediterranean ($60)
+  hostState.buyProperty(3);            // buy Baltic - brown group complete
+  hostState.buyHouse(1);               // build a house
+  hostState.mortgageProperty(1);       // blocked (house) -> sell then mortgage
+  hostState.sellHouse(1);
+  hostState.mortgageProperty(1);
+  hostState.players[0].position = 39;
+  hostState.movePlayer(hostState.players[0], 3); // pass GO by roll
+  hostState.players[0].position = 39;
+  hostState.executeMoveCard(hostState.players[0], { type: 'move', destination: 5, text: 'test' });
+  hostState.payJailBail();             // not in jail -> false, no record
+  host.goToJail();
+  hostState.sendToJail(host);          // direct send
+  hostState.payJailBail();             // pay $50 bail
+
+  const events = hostState.recentEvents.map(r => r.event);
+  check('notices recorded: buy', events.includes('property:bought'));
+  check('notices recorded: house built and sold',
+    events.includes('house:built') && events.includes('house:sold'));
+  check('notices recorded: mortgage', events.includes('property:mortgaged'));
+  check('notices recorded: pass GO (roll and card)', 
+    events.filter(e => e === 'player:passedGo').length === 2);
+  check('notices recorded: jail in and out',
+    events.includes('player:sentToJail') && events.includes('player:leftJail'));
+  check('no record when bail was impossible', 
+    hostState.recentEvents.filter(r => r.event === 'player:leftJail').length === 1);
+
+  // Resolve into game:notice toasts with live player names
+  const record = (event) => hostState.recentEvents.find(r => r.event === event);
+  const bought = resolveSnapshotEvent(hostState, record('property:bought'));
+  check('buy notice resolves to text',
+    bought?.event === 'game:notice' &&
+    bought.data.message === 'Host bought Mediterranean Avenue!');
+  const go = resolveSnapshotEvent(hostState, record('player:passedGo'));
+  check('pass GO notice resolves to text',
+    go?.event === 'game:notice' && go.data.message === 'Host passed GO! Collect $200');
+  const jailIn = resolveSnapshotEvent(hostState, record('player:sentToJail'));
+  check('jail notice resolves to text',
+    jailIn?.event === 'game:notice' && jailIn.data.message === 'Host was sent to Jail!');
+  const jailOut = resolveSnapshotEvent(hostState, record('player:leftJail'));
+  check('bail notice resolves to text',
+    jailOut?.event === 'game:notice' && jailOut.data.message === 'Host paid $50 bail');
+  const built = resolveSnapshotEvent(hostState, record('house:built'));
+  check('build notice resolves to text',
+    built?.event === 'game:notice' && built.data.message === 'Host built a house on Mediterranean Avenue');
+  const mortgaged = resolveSnapshotEvent(hostState, record('property:mortgaged'));
+  check('mortgage notice resolves to text',
+    mortgaged?.event === 'game:notice' && mortgaged.data.message === 'Host mortgaged Mediterranean Avenue');
+
+  // An auction win is a bought record with the winning price
+  const auctionWin = { id: 999, event: 'property:bought', data: { player: 1, position: 5, price: 120, viaAuction: true } };
+  const winNotice = resolveSnapshotEvent(hostState, auctionWin);
+  check('auction win notice includes the price',
+    winNotice?.event === 'game:notice' &&
+    winNotice.data.message === 'Guest won Reading Railroad at auction for $120');
+
+  // Records referencing gone players resolve to null (never crash)
+  const stale = resolveSnapshotEvent(hostState, { id: 1000, event: 'property:bought', data: { player: 42, position: 1 } });
+  check('stale player reference resolves to null', stale === null);
+}
+
 console.log(failures === 0 ? '\nALL TESTS PASSED' : `\n${failures} TEST(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

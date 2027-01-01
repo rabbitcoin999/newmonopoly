@@ -133,11 +133,12 @@ export class GameState {
     if (roll.isDoubles) {
       // Rolled doubles - get out of jail free!
       player.leaveJail();
+      this.recordSnapshotEvent('player:leftJail', { player: player.id, method: 'doubles' });
       eventBus.emit('player:leftJail', { player, method: 'doubles' });
       this.movePlayer(player, roll.total);
     } else {
       player.incrementJailTurns();
-      
+
       if (player.jailTurns >= 3) {
         // Must pay and leave after 3 turns (liquidate/bankrupt if needed)
         const result = this.requestPayment(player, JAIL_BAIL, null, 'Forced jail bail');
@@ -145,11 +146,13 @@ export class GameState {
           // Human must settle the debt modal first; leave jail when paid
           this.pendingDebt.afterPay = () => {
             player.leaveJail();
+            this.recordSnapshotEvent('player:leftJail', { player: player.id, method: 'forced' });
             eventBus.emit('player:leftJail', { player, method: 'forced' });
             this.movePlayer(player, roll.total);
           };
         } else if (!result.bankrupt) {
           player.leaveJail();
+          this.recordSnapshotEvent('player:leftJail', { player: player.id, method: 'forced' });
           eventBus.emit('player:leftJail', { player, method: 'forced' });
           this.movePlayer(player, roll.total);
         } else {
@@ -177,7 +180,8 @@ export class GameState {
 
     player.removeMoney(JAIL_BAIL);
     player.leaveJail();
-    
+
+    this.recordSnapshotEvent('player:leftJail', { player: player.id, method: 'paid' });
     eventBus.emit('player:leftJail', { player, method: 'paid' });
     eventBus.emit('player:moneyChanged', { player, amount: -JAIL_BAIL, reason: 'Jail Bail' });
     
@@ -192,6 +196,7 @@ export class GameState {
     if (player.getOutOfJailCards <= 0) return false;
 
     player.useGetOutOfJailCard();
+    this.recordSnapshotEvent('player:leftJail', { player: player.id, method: 'card' });
     eventBus.emit('player:leftJail', { player, method: 'card' });
     
     return true;
@@ -207,6 +212,7 @@ export class GameState {
     // Collect $200 for passing GO
     if (passedGo) {
       player.addMoney(GO_SALARY);
+      this.recordSnapshotEvent('player:passedGo', { player: player.id });
       eventBus.emit('player:passedGo', { player });
       eventBus.emit('player:moneyChanged', { player, amount: GO_SALARY, reason: 'Passed GO' });
     }
@@ -227,7 +233,8 @@ export class GameState {
     player.goToJail();
     this.doublesCount = 0;
     this.turnPhase = TURN_PHASES.POST_ROLL;
-    
+
+    this.recordSnapshotEvent('player:sentToJail', { player: player.id });
     eventBus.emit('player:sentToJail', { player });
   }
 
@@ -338,6 +345,9 @@ export class GameState {
     // broadcast, so the snapshot must already describe the finished decision.
     this.turnPhase = TURN_PHASES.POST_ROLL;
 
+    this.recordSnapshotEvent('property:bought', {
+      player: player.id, position, price: space.price
+    });
     eventBus.emit('property:bought', { player, space });
     eventBus.emit('player:moneyChanged', { player, amount: -space.price, reason: `Bought ${space.name}` });
 
@@ -421,6 +431,10 @@ export class GameState {
       this.propertyManager.setOwner(result.propertyPosition, result.winner.id);
       
       const space = BOARD_SPACES[result.propertyPosition];
+      this.recordSnapshotEvent('property:bought', {
+        player: result.winner.id, position: result.propertyPosition,
+        price: result.winningBid, viaAuction: true
+      });
       eventBus.emit('property:bought', { player: result.winner, space, viaAuction: true, price: result.winningBid });
       eventBus.emit('player:moneyChanged', { player: result.winner, amount: -result.winningBid, reason: `Won auction for ${space.name}` });
     }
@@ -544,6 +558,7 @@ export class GameState {
 
     if (passedGo && destination !== 0) {
       player.addMoney(GO_SALARY);
+      this.recordSnapshotEvent('player:passedGo', { player: player.id });
       eventBus.emit('player:passedGo', { player });
       // Same pair of events a normal roll emits for passing GO, so the HUD
       // and property panel refresh immediately
@@ -714,6 +729,9 @@ export class GameState {
       player.removeMoney(space.houseCost);
       
       const houses = this.propertyManager.getHouses(position);
+      this.recordSnapshotEvent('house:built', {
+        player: player.id, position, houses, isHotel: houses === 5
+      });
       eventBus.emit('house:built', { player, space, houses, isHotel: houses === 5 });
       eventBus.emit('player:moneyChanged', { player, amount: -space.houseCost, reason: `Built on ${space.name}` });
       
@@ -750,6 +768,9 @@ export class GameState {
       const space = BOARD_SPACES[item.position];
       const amount = Math.floor(space.houseCost / 2) * item.levels;
       player.addMoney(amount);
+      this.recordSnapshotEvent('house:sold', {
+        player: player.id, position: item.position, levels: item.levels
+      });
       eventBus.emit('house:sold', {
         player, space, position: item.position,
         houses: this.propertyManager.getHouses(item.position)
@@ -771,6 +792,7 @@ export class GameState {
       player.addMoney(mortgageValue);
 
       const space = BOARD_SPACES[position];
+      this.recordSnapshotEvent('property:mortgaged', { player: player.id, position });
       eventBus.emit('property:mortgaged', { player, space, position, amount: mortgageValue });
       eventBus.emit('player:moneyChanged', { player, amount: mortgageValue, reason: `Mortgaged ${space.name}` });
 
@@ -793,7 +815,8 @@ export class GameState {
     
     this.propertyManager.unmortgage(position);
     player.removeMoney(unmortgageCost);
-    
+
+    this.recordSnapshotEvent('property:unmortgaged', { player: player.id, position });
     eventBus.emit('property:unmortgaged', { player, space, amount: unmortgageCost });
     eventBus.emit('player:moneyChanged', { player, amount: -unmortgageCost, reason: `Unmortgaged ${space.name}` });
     
@@ -861,6 +884,7 @@ export class GameState {
       const space = BOARD_SPACES[prop.position];
       this.propertyManager.mortgage(prop.position);
       player.addMoney(space.mortgage);
+      this.recordSnapshotEvent('property:mortgaged', { player: player.id, position: prop.position });
       eventBus.emit('property:mortgaged', { position: prop.position, player });
       eventBus.emit('player:moneyChanged', {
         player, amount: space.mortgage, reason: `Mortgaged ${space.name}`
