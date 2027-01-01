@@ -26,6 +26,7 @@ document.addEventListener('DOMContentLoaded', () => {
   EventBus.on('multiplayer:startGame', (data) => {
     console.log('Starting multiplayer game:', data);
     waitingRoom.hide();
+    waitingRoom.stopHostWatcher();
     game.startMultiplayerGame(data);
   });
   

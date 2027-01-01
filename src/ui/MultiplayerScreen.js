@@ -5,10 +5,11 @@ import {
   joinRoom, 
   getPublicRooms,
   getPlayerName, 
-  setPlayerName,
+  setPlayerName, 
   getPreferredToken,
   setPreferredToken
 } from '../network/index.js';
+import { getLastRoomCode, setLastRoomCode, clearLastRoomCode } from '../network/LastRoom.js';
 import EventBus from '../utils/EventBus.js';
 
 export class MultiplayerScreen {
@@ -46,6 +47,9 @@ export class MultiplayerScreen {
     
     // Back button
     this.backButton = document.getElementById('back-to-setup');
+
+    // Rejoin last game button (on the setup screen, survives a refresh)
+    this.rejoinButton = document.getElementById('rejoin-last-game-btn');
     
     this.init();
   }
@@ -78,6 +82,13 @@ export class MultiplayerScreen {
     
     // Back button
     this.backButton.addEventListener('click', () => this.goBack());
+
+    // Rejoin last game button
+    if (this.rejoinButton) {
+      this.rejoinButton.addEventListener('click', () => this.handleRejoinLastGame());
+    }
+    EventBus.on('multiplayer:lastRoomChanged', () => this.refreshRejoinButton());
+    this.refreshRejoinButton();
     
     // Room code input - auto uppercase
     this.roomCodeInput.addEventListener('input', (e) => {
@@ -165,6 +176,7 @@ export class MultiplayerScreen {
       });
       
       console.log('Room created:', room);
+      setLastRoomCode(room.code);
       
       // Emit event to transition to waiting room
       EventBus.emit('multiplayer:roomCreated', {
@@ -206,20 +218,12 @@ export class MultiplayerScreen {
     this.joinButton.innerHTML = '<span class="spinner"></span> Joining...';
     
     try {
-      const { room, player, players } = await joinRoom(roomCode, {
+      const result = await joinRoom(roomCode, {
         playerName,
         token
       });
-      
-      console.log('Joined room:', room);
-      
-      // Emit event to transition to waiting room
-      EventBus.emit('multiplayer:roomJoined', {
-        room,
-        player,
-        players,
-        isHost: player.is_host
-      });
+      console.log('Joined room:', result.room);
+      this.handleJoinSuccess(result);
       
     } catch (error) {
       console.error('Failed to join room:', error);
@@ -279,22 +283,101 @@ export class MultiplayerScreen {
     setPlayerName(playerName);
     
     try {
-      const { room, player, players } = await joinRoom(roomCode, {
+      const result = await joinRoom(roomCode, {
         playerName,
         token: getPreferredToken()
       });
-      
-      EventBus.emit('multiplayer:roomJoined', {
-        room,
-        player,
-        players,
-        isHost: player.is_host
-      });
+      this.handleJoinSuccess(result);
       
     } catch (error) {
       console.error('Failed to join room:', error);
       alert(error.message);
     }
+  }
+
+  /**
+   * Route a successful join: waiting rooms go to the lobby, while an existing
+   * player rejoining a room that is already playing goes straight to the game
+   * (the waiting room connects realtime, requests a fresh snapshot and starts).
+   */
+  handleJoinSuccess({ room, player, players, isRejoin = false }) {
+    setLastRoomCode(room.code);
+
+    if (isRejoin && room.status === 'playing') {
+      if (player.is_host) {
+        clearLastRoomCode();
+        this.showError(
+          this.rejoinButton || this.joinButton,
+          'The host cannot rejoin an in-progress game after refreshing. Please start a new game.'
+        );
+        this.refreshRejoinButton();
+        return;
+      }
+      EventBus.emit('multiplayer:roomJoined', {
+        room,
+        player,
+        players,
+        isHost: false,
+        isRejoin: true
+      });
+      return;
+    }
+
+    EventBus.emit('multiplayer:roomJoined', {
+      room,
+      player,
+      players,
+      isHost: player.is_host,
+      isRejoin: !!isRejoin
+    });
+  }
+
+  /**
+   * Button on the setup screen after a page refresh: try to rejoin the last
+   * room this browser joined. Same player ID + no live presence = real rejoin.
+   */
+  async handleRejoinLastGame() {
+    const roomCode = getLastRoomCode();
+    if (!roomCode) {
+      this.refreshRejoinButton();
+      return;
+    }
+
+    const btn = this.rejoinButton;
+    const originalLabel = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Rejoining...';
+    }
+
+    try {
+      const result = await joinRoom(roomCode, {
+        playerName: getPlayerName(),
+        token: getPreferredToken()
+      });
+      this.handleJoinSuccess(result);
+    } catch (error) {
+      console.error('Failed to rejoin room:', error);
+      const message = error.message || 'Failed to rejoin game';
+      if (/Room not found|Game has already started/i.test(message)) {
+        clearLastRoomCode();
+      }
+      this.showError(btn || document.getElementById('setup-screen'), message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = originalLabel;
+      }
+      this.refreshRejoinButton();
+    }
+  }
+
+  refreshRejoinButton() {
+    if (!this.rejoinButton) return;
+    const code = getLastRoomCode();
+    this.rejoinButton.classList.toggle('hidden', !code);
+    this.rejoinButton.textContent = '🔄 Rejoin last game';
+    this.rejoinButton.title = code ? `Rejoin room ${code}` : '';
   }
 
   showError(nearElement, message) {

@@ -1,6 +1,117 @@
 // Room Management - Create, Join, Leave rooms
 import { supabase, getPlayerId, getPlayerName, getPreferredToken } from './SupabaseClient.js';
 import { ROOM_CODE_LENGTH } from '../utils/Constants.js';
+import { isPresenceOnline } from './multiplayerState.js';
+
+function resolveClient(deps) {
+  return deps?.client || supabase;
+}
+
+function resolvePlayerId(deps) {
+  return deps?.playerId || getPlayerId();
+}
+
+/**
+ * Check whether this player ID is already present on the room's realtime
+ * channel (i.e. another tab/window is already in this room).
+ * A short timeout resolves false (never blocks a real rejoin forever).
+ * @param {string} roomCode
+ * @param {string} playerId
+ * @param {Object} [options]
+ * @param {Object} [options.client] Supabase-compatible client
+ * @param {number} [options.timeoutMs]
+ * @returns {Promise<boolean>}
+ */
+export async function isPlayerOnlineInRoom(roomCode, playerId, options = {}) {
+  const client = options.client || supabase;
+  const timeoutMs = options.timeoutMs ?? 1000;
+  // If presence says the player is online, wait briefly for a queued leave
+  // (e.g. the old tab was just refreshed) before rejecting the rejoin.
+  const settleMs = options.settleMs ?? 300;
+  if (!client || typeof client.channel !== 'function') return false;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let channel = null;
+    let timeoutTimer = null;
+    let settleTimer = null;
+    let synced = false;
+
+    const finish = (online) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (settleTimer) clearTimeout(settleTimer);
+      try {
+        if (channel) {
+          if (typeof client.removeChannel === 'function') {
+            Promise.resolve(client.removeChannel(channel)).catch(() => {});
+          } else if (typeof channel.unsubscribe === 'function') {
+            Promise.resolve(channel.unsubscribe()).catch(() => {});
+          }
+        }
+      } catch {
+        // ignore cleanup failures
+      }
+      resolve(online);
+    };
+
+    const readPresence = () => {
+      try {
+        return channel.presenceState?.() || {};
+      } catch {
+        return {};
+      }
+    };
+
+    const checkState = () => {
+      if (settled || !synced) return;
+      const online = isPresenceOnline(readPresence(), playerId);
+      if (!online) {
+        finish(false);
+        return;
+      }
+      if (!settleTimer) {
+        settleTimer = setTimeout(() => finish(true), settleMs);
+      }
+    };
+
+    try {
+      channel = client.channel(`room:${String(roomCode).toUpperCase()}`, {
+        config: {
+          presence: {
+            key: `probe-${playerId}-${Math.random().toString(36).slice(2)}`
+          }
+        }
+      });
+
+      timeoutTimer = setTimeout(() => finish(false), timeoutMs);
+
+      channel.on('presence', { event: 'sync' }, () => {
+        synced = true;
+        checkState();
+      });
+
+      const subscribeResult = channel.subscribe((status) => {
+        if (status !== 'SUBSCRIBED' || settled) return;
+        // Some clients already expose the full presence state right after
+        // subscribing, before the explicit sync event arrives. Only trust a
+        // non-empty snapshot here so we never read a not-yet-ready empty state
+        // as "offline" while the channel is still joining.
+        if (Object.keys(readPresence()).length > 0) {
+          synced = true;
+          checkState();
+        }
+      });
+
+      if (subscribeResult && typeof subscribeResult.catch === 'function') {
+        subscribeResult.catch(() => finish(false));
+      }
+    } catch {
+      finish(false);
+    }
+  });
+}
 
 /**
  * Generate a random room code (6 alphanumeric characters, excluding confusing ones)
@@ -23,8 +134,9 @@ function generateRoomCode() {
  * @param {string} options.token - Host player's token choice
  * @returns {Promise<{room: Object, player: Object}>}
  */
-export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName, token } = {}) {
-  const playerId = getPlayerId();
+export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName, token } = {}, deps = {}) {
+  const client = resolveClient(deps);
+  const playerId = resolvePlayerId(deps);
   const name = playerName || getPlayerName();
   const playerToken = token || getPreferredToken();
   
@@ -37,7 +149,7 @@ export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName
     roomCode = generateRoomCode();
     
     // Check if code exists
-    const { data: existing } = await supabase
+    const { data: existing } = await client
       .from('rooms')
       .select('id')
       .eq('code', roomCode)
@@ -52,7 +164,7 @@ export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName
   }
   
   // Create the room
-  const { data: room, error: roomError } = await supabase
+  const { data: room, error: roomError } = await client
     .from('rooms')
     .insert({
       code: roomCode,
@@ -70,7 +182,7 @@ export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName
   }
   
   // Add host as first player
-  const { data: player, error: playerError } = await supabase
+  const { data: player, error: playerError } = await client
     .from('room_players')
     .insert({
       room_id: room.id,
@@ -87,7 +199,7 @@ export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName
   
   if (playerError) {
     // Clean up room if player insert fails
-    await supabase.from('rooms').delete().eq('id', room.id);
+    await client.from('rooms').delete().eq('id', room.id);
     throw new Error(`Failed to add host to room: ${playerError.message}`);
   }
   
@@ -102,13 +214,14 @@ export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName
  * @param {string} options.token - Player's token choice
  * @returns {Promise<{room: Object, player: Object, players: Object[]}>}
  */
-export async function joinRoom(roomCode, { playerName, token } = {}) {
-  const playerId = getPlayerId();
+export async function joinRoom(roomCode, { playerName, token } = {}, deps = {}) {
+  const client = resolveClient(deps);
+  const playerId = resolvePlayerId(deps);
   const name = playerName || getPlayerName();
   let playerToken = token || getPreferredToken();
   
   // Find the room
-  const { data: room, error: roomError } = await supabase
+  const { data: room, error: roomError } = await client
     .from('rooms')
     .select('*')
     .eq('code', roomCode.toUpperCase())
@@ -118,12 +231,10 @@ export async function joinRoom(roomCode, { playerName, token } = {}) {
     throw new Error('Room not found');
   }
   
-  if (room.status !== 'waiting') {
-    throw new Error('Game has already started');
-  }
-  
-  // Get current players
-  const { data: existingPlayers, error: playersError } = await supabase
+  // Get current players before checking status/full: an existing player must
+  // be able to rejoin even after the game started and even when the room is
+  // at max capacity.
+  const { data: existingPlayers, error: playersError } = await client
     .from('room_players')
     .select('*')
     .eq('room_id', room.id)
@@ -133,21 +244,44 @@ export async function joinRoom(roomCode, { playerName, token } = {}) {
     throw new Error(`Failed to get players: ${playersError.message}`);
   }
   
-  // Check if room is full
-  if (existingPlayers.length >= room.max_players) {
-    throw new Error('Room is full');
-  }
-  
-  // Check if player is already in room (reconnecting)
   const existingPlayer = existingPlayers.find(p => p.player_id === playerId);
   if (existingPlayer) {
-    // Update connection status
-    await supabase
+    // Two tabs/windows in the same browser share the localStorage player ID.
+    // If that player is already present on the room channel, reject the
+    // duplicate instead of hijacking the seat. A refreshed/closed tab has no
+    // presence so a real rejoin still goes through.
+    const isOnline = await isPlayerOnlineInRoom(room.code, playerId, {
+      client,
+      timeoutMs: deps.presenceProbeTimeoutMs,
+      settleMs: deps.presenceProbeSettleMs
+    });
+    if (isOnline) {
+      throw new Error('This player is already connected to this room in another tab or window. Close the other tab and try again.');
+    }
+
+    // Update connection status (return the fresh record, not the stale row)
+    await client
       .from('room_players')
       .update({ is_connected: true, ai_takeover: false })
       .eq('id', existingPlayer.id);
-    
-    return { room, player: existingPlayer, players: existingPlayers };
+
+    const player = { ...existingPlayer, is_connected: true, ai_takeover: false };
+    return {
+      room,
+      player,
+      players: existingPlayers.map(p => p.id === existingPlayer.id ? player : p),
+      isRejoin: true
+    };
+  }
+  
+  // New players may only join while the room is still in the lobby.
+  if (room.status !== 'waiting') {
+    throw new Error('Game has already started');
+  }
+  
+  // Check if room is full
+  if (existingPlayers.length >= room.max_players) {
+    throw new Error('Room is full');
   }
   
   // Check if requested token is taken, find alternative
@@ -169,7 +303,7 @@ export async function joinRoom(roomCode, { playerName, token } = {}) {
   }
   
   // Add player to room
-  const { data: player, error: joinError } = await supabase
+  const { data: player, error: joinError } = await client
     .from('room_players')
     .insert({
       room_id: room.id,
@@ -188,7 +322,7 @@ export async function joinRoom(roomCode, { playerName, token } = {}) {
     throw new Error(`Failed to join room: ${joinError.message}`);
   }
   
-  return { room, player, players: [...existingPlayers, player] };
+  return { room, player, players: [...existingPlayers, player], isRejoin: false };
 }
 
 /**
@@ -244,6 +378,41 @@ export async function leaveRoom(roomId) {
         .eq('id', roomId);
     }
   }
+}
+
+/**
+ * Prepare the database rows for a game start: drop lobby ghosts whose tab
+ * closed and compact the active roster so room_players.player_index matches
+ * the seat order used by the host's GameState (needed for rejoin lookup).
+ * @param {string} roomId
+ * @param {Object[]} activePlayers normalized active roster
+ * @param {Object[]} ghostPlayers disconnected lobby rows to remove
+ * @param {Object} [deps]
+ */
+export async function syncRoomRosterForStart(roomId, activePlayers = [], ghostPlayers = [], deps = {}) {
+  const client = resolveClient(deps);
+
+  for (const ghost of ghostPlayers) {
+    const rowId = ghost?.id ?? ghost;
+    if (!rowId) continue;
+    const { error } = await client.from('room_players').delete().eq('id', rowId);
+    if (error) {
+      throw new Error(`Failed to remove disconnected lobby player: ${error.message}`);
+    }
+  }
+
+  for (const player of activePlayers) {
+    if (!player?.id) continue;
+    const { error } = await client
+      .from('room_players')
+      .update({ player_index: player.player_index })
+      .eq('id', player.id);
+    if (error) {
+      throw new Error(`Failed to update lobby player seat: ${error.message}`);
+    }
+  }
+
+  return { activeCount: activePlayers.length, removedGhosts: ghostPlayers.length };
 }
 
 /**
@@ -431,6 +600,7 @@ export default {
   createRoom,
   joinRoom,
   leaveRoom,
+  syncRoomRosterForStart,
   getPublicRooms,
   getRoomDetails,
   addAIPlayer,

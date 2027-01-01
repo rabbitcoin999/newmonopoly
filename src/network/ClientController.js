@@ -3,6 +3,11 @@ import { getPlayerId } from './SupabaseClient.js';
 import EventBus from '../utils/EventBus.js';
 import { TURN_PHASES, GAME_PHASES } from '../utils/Constants.js';
 import { BOARD_SPACES } from '../core/Board.js';
+import {
+  getPendingDecisionForLocal,
+  collectNewSnapshotEvents,
+  resolveSnapshotEvent
+} from './multiplayerState.js';
 
 /**
  * ClientController runs on non-host clients and handles:
@@ -23,6 +28,8 @@ export class ClientController {
     // does not reopen a dialog the player has answered
     this.unownedPromptKey = null;
     this.auctionKey = null;
+    // Highest snapshot event id (cards/rent/tax/bankruptcy) already displayed
+    this.lastEventId = null;
   }
 
   /**
@@ -100,6 +107,10 @@ export class ClientController {
     // Rebuild the action panel for whoever is on turn now
     this._updateUI();
     
+    // Replay cards / rent / tax / bankruptcy notifications this client hasn't
+    // shown yet (display only; never mutates game state)
+    this._replaySnapshotEvents();
+    
     // Re-open any dialog that is waiting for an answer from this player
     this._syncPendingPrompts();
 
@@ -108,6 +119,37 @@ export class ClientController {
     if (this.gameState.phase === GAME_PHASES.GAME_OVER && this.gameController) {
       const winner = this.gameState.players.find(p => !p.isBankrupt) || this.gameState.players[0];
       if (winner) this.gameController.showWinScreen(winner);
+    }
+  }
+
+  /**
+   * First snapshot after entering/rejoining a game: mark all existing snapshot
+   * history as already seen (do not pop up old cards from before the client
+   * connected), then refresh HUD and pending prompts.
+   */
+  syncInitialState() {
+    const { lastEventId } = collectNewSnapshotEvents(this.gameState.recentEvents, null);
+    this.lastEventId = lastEventId;
+    this._updateUI();
+    this._syncPendingPrompts();
+  }
+
+  /**
+   * Show unseen snapshot notifications once. The event log is carried in full
+   * in every snapshot, so later snapshots don't re-show an already-seen card
+   * or message.
+   */
+  _replaySnapshotEvents() {
+    const { events, lastEventId } = collectNewSnapshotEvents(
+      this.gameState.recentEvents,
+      this.lastEventId
+    );
+    this.lastEventId = lastEventId;
+    for (const record of events) {
+      const resolved = resolveSnapshotEvent(this.gameState, record);
+      if (resolved) {
+        EventBus.emit(resolved.event, resolved.data);
+      }
     }
   }
 
@@ -121,9 +163,12 @@ export class ClientController {
     
     const player = this.gameState.getCurrentPlayer();
     hud.currentPlayer = player;
+    // While a buy/auction/debt/jail decision for the local human is still
+    // waiting, Roll Dice (and End Turn) must look disabled.
+    const pendingDecision = getPendingDecisionForLocal(this.gameState, this.localPlayerIndex);
     // HUD.renderTurnPanel decides whose turn it is: local human gets working
     // buttons, an AI or a remote human gets a disabled "X's Turn" notice.
-    hud.renderTurnPanel(player, this.gameState.turnPhase);
+    hud.renderTurnPanel(player, this.gameState.turnPhase, { pendingDecision });
 
     // Property panel: only this browser's own seat, and only on its turn
     // (the host only accepts property management from the current player)
@@ -329,7 +374,7 @@ export class ClientController {
       
       // once per landing: re-offering on every state update would flash the card
       const key = `${gs.turnNumber}:${local.position}`;
-      if (offered && this.unownedPromptKey !== key) {
+      if (offered && local.isHuman() && this.unownedPromptKey !== key) {
         this.unownedPromptKey = key;
         EventBus.emit('property:unowned', { player: local, space, price: space.price });
       }
@@ -390,7 +435,10 @@ export class ClientController {
       });
     }
     
-    const key = `${auction.propertyPosition}:${bidder.id}:${auction.currentBid}`;
+    // Include seat kind so a stale AI-takeover snapshot (before the host has
+    // handed the seat back) is refreshed once the local seat is human again.
+    const seatKind = bidder.isHuman() ? 'human' : bidder.type;
+    const key = `${auction.propertyPosition}:${bidder.id}:${auction.currentBid}:${seatKind}`;
     if (key !== this.auctionKey) {
       this.auctionKey = key;
       EventBus.emit('auction:turn', {

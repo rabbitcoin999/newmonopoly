@@ -26,6 +26,24 @@ export class GameState {
     this.pendingCard = null; // Card being executed
     this.pendingCardRent = null; // Special rent modifier from card
     this.pendingDebts = []; // Queue of unresolved human debts (FIFO)
+    // Small ordered log of player-visible events (cards, rent, tax,
+    // bankruptcy). Snapshots carry it so clients can replay the popup/HUD
+    // messages once without re-showing them on later snapshots.
+    this.eventSeq = 0;
+    this.recentEvents = [];
+  }
+
+  /**
+   * Record a player-visible event for snapshot clients. Host/single-player
+   * listeners fire directly as before; clients replay unseen ids once.
+   */
+  recordSnapshotEvent(event, data) {
+    const record = { id: ++this.eventSeq, event, data };
+    this.recentEvents.push(record);
+    if (this.recentEvents.length > 80) {
+      this.recentEvents.splice(0, this.recentEvents.length - 80);
+    }
+    return record;
   }
 
   // Initialize game with player configs
@@ -40,6 +58,10 @@ export class GameState {
     this.turnNumber = 1;
     this.doublesCount = 0;
     this.pendingDebts = [];
+    this.eventSeq = 0;
+    this.recentEvents = [];
+    this.pendingCard = null;
+    this.pendingCardRent = null;
     
     eventBus.emit('game:started', { 
       players: this.players,
@@ -284,6 +306,12 @@ export class GameState {
   payRent(payer, ownerId, amount, space) {
     const owner = this.players[ownerId];
 
+    this.recordSnapshotEvent('rent:paid', {
+      payer: payer.id,
+      owner: owner.id,
+      amount,
+      spaceName: space.name
+    });
     eventBus.emit('rent:paid', { payer, owner, amount, space });
     this.requestPayment(payer, amount, owner, `Rent for ${space.name}`);
   }
@@ -395,6 +423,11 @@ export class GameState {
 
   // Handle tax
   handleTax(player, space) {
+    this.recordSnapshotEvent('tax:paid', {
+      player: player.id,
+      amount: space.amount,
+      spaceName: space.name
+    });
     eventBus.emit('tax:paid', { player, amount: space.amount, space });
     const result = this.requestPayment(player, space.amount, null, space.name);
     // Only advance the turn when the payment settled immediately; a pending
@@ -408,6 +441,11 @@ export class GameState {
     const card = this.cardDeck.drawChance();
     this.pendingCard = card;
     
+    this.recordSnapshotEvent('card:drawn', {
+      playerId: player.id,
+      card: { ...card },
+      type: 'chance'
+    });
     eventBus.emit('card:drawn', { player, card, type: 'chance' });
     
     this.executeCard(player, card, 'chance');
@@ -418,6 +456,11 @@ export class GameState {
     const card = this.cardDeck.drawCommunityChest();
     this.pendingCard = card;
     
+    this.recordSnapshotEvent('card:drawn', {
+      playerId: player.id,
+      card: { ...card },
+      type: 'communityChest'
+    });
     eventBus.emit('card:drawn', { player, card, type: 'communityChest' });
     
     this.executeCard(player, card, 'communityChest');
@@ -967,6 +1010,10 @@ export class GameState {
       this.propertyManager.transferProperties(player.id, null);
     }
     
+    this.recordSnapshotEvent('player:bankrupt', {
+      player: player.id,
+      creditor: creditor?.id ?? null
+    });
     eventBus.emit('player:bankrupt', { player, creditor });
     
     // Check win condition
@@ -1023,7 +1070,16 @@ export class GameState {
         currentBidder: this.auction.currentBidder?.id ?? null,
         participants: this.auction.participants.map(p => p.id),
         passedPlayers: Array.from(this.auction.passedPlayers)
-      }
+      },
+      // Ordered player-visible events (cards/rent/tax/bankruptcy) for clients
+      eventSeq: this.eventSeq,
+      recentEvents: this.recentEvents.map(record => ({
+        id: record.id,
+        event: record.event,
+        data: record.data && typeof record.data === 'object'
+          ? { ...record.data }
+          : record.data
+      }))
     };
   }
 
@@ -1052,6 +1108,21 @@ export class GameState {
       .filter(d => d.player);
     // Restore an auction that was in progress when the snapshot was taken.
     this.auction.restore(data.auction, this.players);
+    // Restore the snapshot event log (cards/rent/tax/bankruptcy) so clients
+    // can replay only unseen events and dedupe later snapshots.
+    this.recentEvents = Array.isArray(data.recentEvents)
+      ? data.recentEvents
+          .filter(record => record && typeof record === 'object' && record.event)
+          .map(record => ({
+            id: Number(record.id) || 0,
+            event: record.event,
+            data: record.data && typeof record.data === 'object'
+              ? { ...record.data }
+              : record.data
+          }))
+      : [];
+    const maxEventId = this.recentEvents.reduce((max, record) => Math.max(max, record.id), 0);
+    this.eventSeq = Math.max(Number(data.eventSeq) || 0, maxEventId);
   }
 
   /**

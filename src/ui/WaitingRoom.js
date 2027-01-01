@@ -1,15 +1,24 @@
 // Waiting Room - Pre-game lobby showing players
-import { TOKENS } from '../utils/Constants.js';
+import { TOKENS, DISCONNECT_GRACE_PERIOD } from '../utils/Constants.js';
 import { 
   getRoomDetails,
   leaveRoom, 
   addAIPlayer, 
   removeAIPlayer,
   updateRoomStatus,
+  syncRoomRosterForStart,
   getPlayerId,
   supabase
 } from '../network/index.js';
 import { RealtimeSync } from '../network/RealtimeSync.js';
+import { HostWatcher } from '../network/HostWatcher.js';
+import { showHostDisconnectedAndExit } from '../network/hostDisconnect.js';
+import { clearLastRoomCode } from '../network/LastRoom.js';
+import {
+  applyLobbyPresence,
+  partitionLobbyPlayers,
+  prepareLobbyStart
+} from '../network/lobbyState.js';
 import EventBus from '../utils/EventBus.js';
 
 export class WaitingRoom {
@@ -34,6 +43,22 @@ export class WaitingRoom {
     this.realtimeSync = null;
     this.playerId = getPlayerId();
     this.dbSubscription = null;
+
+    // Presence-driven lobby state
+    this.active = false;          // true while this screen owns the lobby
+    this.presenceReady = false;
+    this.onlineIds = [];
+    this.hostRefreshTimer = null;
+
+    // Host-loss watcher (clients only; no host migration)
+    this.hostWatcher = null;
+    this._hostPresenceUnsub = null;
+
+    // Rejoin-in-progress state
+    this.rejoinPending = false;
+    this.rejoinRetryTimer = null;
+    this.rejoinTimeoutTimer = null;
+    this.rejoinReceived = false;
     
     this.init();
   }
@@ -55,12 +80,30 @@ export class WaitingRoom {
     EventBus.on('multiplayer:roomCreated', (data) => this.enterRoom(data));
     EventBus.on('multiplayer:roomJoined', (data) => this.enterRoom(data));
     EventBus.on('multiplayer:playersUpdated', (data) => this.onPlayersUpdated(data));
+
+    // Presence updates (lobby online/offline status + host refresh)
+    EventBus.on('multiplayer:presenceSync', (data) => this.onPresenceSync(data));
+    EventBus.on('multiplayer:presenceJoin', () => this.handlePresenceEdge());
+    EventBus.on('multiplayer:presenceLeave', () => this.handlePresenceEdge());
   }
 
-  async enterRoom({ room, player, players, isHost }) {
+  async enterRoom({ room, player, players, isHost, isRejoin = false }) {
+    // Clean up any previous lobby session/watchers
+    this.stopHostWatcher();
+    this.cleanupRejoinWaiters();
+    clearTimeout(this.hostRefreshTimer);
+    this.hostRefreshTimer = null;
+
     this.room = room;
     this.isHost = isHost;
     this.players = players || [player];
+    this.active = true;
+    this.presenceReady = false;
+    this.onlineIds = [];
+    this.rejoinPending = room.status === 'playing';
+    this.rejoinReceived = false;
+    this.rejoinReady = false;
+    this.earlyRejoinState = null;
     
     // Hide other screens, show waiting room
     document.getElementById('setup-screen').classList.remove('active');
@@ -69,6 +112,9 @@ export class WaitingRoom {
     
     // Update display
     this.roomCodeDisplay.textContent = room.code;
+    this.roomStatus.textContent = room.status === 'playing'
+      ? 'Rejoining game...'
+      : 'Waiting for players...';
     this.updatePlayersList();
     this.updateHostControls();
     
@@ -78,21 +124,218 @@ export class WaitingRoom {
     this.realtimeSync.onGameStarted = (payload) => {
       this.onGameStarted(payload);
     };
+
+    // A rejoin into a room that is already playing must fetch the host's
+    // current snapshot and enter the game screen directly (not the lobby).
+    // Attach the state listener before connecting so a snapshot broadcast
+    // triggered by our own presence join is not lost.
+    if (room.status === 'playing') {
+      this.realtimeSync.onStateUpdate = (payload) => {
+        if (!payload?.state) return;
+        if (this.rejoinReady) {
+          this.onRejoinStateUpdate(payload);
+        } else {
+          this.earlyRejoinState = payload;
+        }
+      };
+    }
     
     await this.realtimeSync.connect(isHost);
-    
-    // Subscribe to room_players table changes (for host to see joins)
-    this.subscribeToPlayerChanges();
-    
-    // If not host, fetch current players
-    if (!isHost) {
-      await this.refreshPlayers();
+
+    if (room.status === 'playing') {
+      this.setupRejoin();
+      return;
     }
     
-    // Broadcast player list update if host
-    if (isHost) {
+    // Subscribe to room_players table changes (kept as a fallback; lobby
+    // roster now refreshes from presence join/leave as well)
+    this.subscribeToPlayerChanges();
+
+    // Clients watch the host's presence; no host migration
+    if (!isHost) {
+      const hostId = room.host_id || this.players.find(p => p.is_host)?.player_id || null;
+      this.startHostWatcher(hostId);
+    }
+    
+    // Fetch current roster from DB (host then broadcasts it merged with presence)
+    await this.refreshPlayers();
+    if (this.isHost) {
       this.broadcastPlayers();
     }
+  }
+
+  // === Presence-driven lobby updates ===
+
+  onPresenceSync(data = {}) {
+    if (!this.active || !this.room || this.rejoinPending) return;
+    const presenceState = data.presenceState || {};
+    const onlinePlayers = Array.isArray(data.onlinePlayers)
+      ? data.onlinePlayers
+      : Object.keys(presenceState);
+    this.presenceReady = true;
+    this.onlineIds = onlinePlayers;
+    this.players = applyLobbyPresence(this.players, {
+      onlineIds: this.onlineIds,
+      presenceReady: true,
+      selfId: this.playerId
+    });
+    this.updatePlayersList();
+    this.updateHostControls();
+    if (this.isHost) {
+      this.scheduleHostRefresh();
+    }
+  }
+
+  handlePresenceEdge() {
+    if (!this.active || !this.room || this.rejoinPending) return;
+    // On presence join/leave the host always reloads room_players from the
+    // database and broadcasts it (the presence sync that follows updates the
+    // online flags). Clients also get the broadcast; their own presenceSync
+    // updates the local flags immediately.
+    if (this.isHost) {
+      this.scheduleHostRefresh();
+    }
+  }
+
+  scheduleHostRefresh() {
+    if (!this.isHost || !this.active) return;
+    clearTimeout(this.hostRefreshTimer);
+    this.hostRefreshTimer = setTimeout(() => {
+      this.hostRefreshTimer = null;
+      this.refreshPlayersAndBroadcast();
+    }, 120);
+  }
+
+  /**
+   * Host reloads room_players from the database whenever lobby presence
+   * changes (join/leave/sync) and broadcasts the merged list to clients.
+   * postgres_changes alone is not reliable enough.
+   */
+  async refreshPlayersAndBroadcast() {
+    if (!this.isHost || !this.active || !this.room || this.rejoinPending) return;
+    const roomId = this.room.id;
+    try {
+      const { room, players } = await getRoomDetails(roomId);
+      if (!this.isHost || !this.active || !this.room || this.room.id !== roomId) return;
+      this.room = room;
+      this.players = applyLobbyPresence(players, {
+        onlineIds: this.onlineIds,
+        presenceReady: this.presenceReady,
+        selfId: this.playerId
+      });
+      this.updatePlayersList();
+      this.updateHostControls();
+      this.broadcastPlayers();
+    } catch (error) {
+      console.warn('Failed to refresh lobby players:', error);
+    }
+  }
+
+  // === Host watcher (clients only) ===
+
+  startHostWatcher(hostId) {
+    this.stopHostWatcher();
+    if (this.isHost || !hostId || hostId === this.playerId) return;
+    this.hostWatcher = new HostWatcher({
+      hostId,
+      gracePeriod: DISCONNECT_GRACE_PERIOD,
+      onHostLost: () => {
+        if (!this.active) return;
+        this.active = false;
+        this.stopHostWatcher();
+        showHostDisconnectedAndExit();
+      }
+    });
+    this._hostPresenceUnsub = EventBus.on('multiplayer:presenceSync', ({ presenceState }) => {
+      this.hostWatcher?.update(presenceState || {});
+    });
+    this.hostWatcher.start(this.realtimeSync?.presenceState || null);
+  }
+
+  stopHostWatcher() {
+    if (this.hostWatcher) {
+      this.hostWatcher.stop();
+      this.hostWatcher = null;
+    }
+    if (this._hostPresenceUnsub) {
+      this._hostPresenceUnsub();
+      this._hostPresenceUnsub = null;
+    }
+  }
+
+  // === Rejoin an in-progress game ===
+
+  setupRejoin() {
+    this.rejoinPending = true;
+    this.rejoinReceived = false;
+    this.rejoinReady = true;
+    this.roomStatus.textContent = 'Rejoining game...';
+
+    this.startHostWatcher(this.room.host_id || this.players.find(p => p.is_host)?.player_id || null);
+
+    if (this.earlyRejoinState) {
+      const early = this.earlyRejoinState;
+      this.earlyRejoinState = null;
+      this.onRejoinStateUpdate(early);
+      return;
+    }
+
+    this.realtimeSync.onStateUpdate = (payload) => this.onRejoinStateUpdate(payload);
+    const request = () => {
+      if (this.rejoinReceived || !this.active || !this.realtimeSync) return;
+      this.realtimeSync.requestState();
+    };
+    request();
+    this.rejoinRetryTimer = setInterval(request, 1000);
+    this.rejoinTimeoutTimer = setTimeout(() => {
+      if (this.rejoinReceived) return;
+      this.cleanupRejoinWaiters();
+      this.failRejoin('Could not rejoin the game. The host may be offline.');
+    }, 15000);
+  }
+
+  onRejoinStateUpdate(payload) {
+    if (!this.active || this.rejoinReceived || !payload?.state) return;
+    this.rejoinReceived = true;
+    this.active = false;
+    this.rejoinPending = false;
+    this.cleanupRejoinWaiters();
+    this.stopHostWatcher();
+    if (this.realtimeSync) {
+      this.realtimeSync.onStateUpdate = null;
+    }
+    EventBus.emit('multiplayer:startGame', {
+      room: this.room,
+      players: this.players,
+      isHost: false,
+      realtimeSync: this.realtimeSync,
+      initialState: payload.state,
+      isRejoin: true
+    });
+  }
+
+  cleanupRejoinWaiters() {
+    if (this.rejoinRetryTimer) {
+      clearInterval(this.rejoinRetryTimer);
+      this.rejoinRetryTimer = null;
+    }
+    if (this.rejoinTimeoutTimer) {
+      clearTimeout(this.rejoinTimeoutTimer);
+      this.rejoinTimeoutTimer = null;
+    }
+  }
+
+  async failRejoin(message) {
+    this.active = false;
+    this.rejoinPending = false;
+    this.stopHostWatcher();
+    if (this.realtimeSync) {
+      try { await this.realtimeSync.disconnect(); } catch {}
+      this.realtimeSync = null;
+    }
+    this.hide();
+    document.getElementById('setup-screen').classList.add('active');
+    alert(message);
   }
   
   /**
@@ -129,7 +372,13 @@ export class WaitingRoom {
    * Handle database change on room_players
    */
   async handlePlayerDbChange(payload) {
+    if (!this.active) return;
     const { eventType, new: newRecord, old: oldRecord } = payload;
+    const mergePresence = (players) => applyLobbyPresence(players, {
+      onlineIds: this.onlineIds,
+      presenceReady: this.presenceReady,
+      selfId: this.playerId
+    });
     
     if (eventType === 'INSERT') {
       // A new player joined - add to list if not already there
@@ -145,7 +394,7 @@ export class WaitingRoom {
     } else if (eventType === 'DELETE') {
       // A player left - remove from list
       if (oldRecord) {
-        this.players = this.players.filter(p => p.id !== oldRecord.id);
+        this.players = mergePresence(this.players.filter(p => p.id !== oldRecord.id));
         this.updatePlayersList();
         this.updateHostControls();
         if (this.isHost) {
@@ -153,7 +402,7 @@ export class WaitingRoom {
         }
       }
     } else if (eventType === 'UPDATE') {
-      // Player data updated - refresh the player
+      // Player data updated - refresh the player, keeping live presence flags
       if (newRecord) {
         const index = this.players.findIndex(p => p.id === newRecord.id);
         if (index >= 0) {
@@ -161,6 +410,7 @@ export class WaitingRoom {
         } else {
           this.players.push(newRecord);
         }
+        this.players = mergePresence(this.players);
         this.updatePlayersList();
         this.updateHostControls();
       }
@@ -171,7 +421,11 @@ export class WaitingRoom {
     try {
       const { room, players } = await getRoomDetails(this.room.id);
       this.room = room;
-      this.players = players;
+      this.players = applyLobbyPresence(players, {
+        onlineIds: this.onlineIds,
+        presenceReady: this.presenceReady,
+        selfId: this.playerId
+      });
       this.updatePlayersList();
       this.updateHostControls();
     } catch (error) {
@@ -180,11 +434,19 @@ export class WaitingRoom {
   }
 
   onPlayersUpdated(data) {
-    if (data.players) {
-      this.players = data.players;
-      this.updatePlayersList();
-      this.updateHostControls();
-    }
+    if (!this.active || !data?.players) return;
+    // The host signs the payload with is_connected already merged from
+    // presence; keep our own seat online and AI seats connected.
+    const connectedIds = data.players
+      .filter(p => p.is_connected !== false && !p.is_ai)
+      .map(p => p.player_id);
+    this.players = applyLobbyPresence(data.players, {
+      onlineIds: connectedIds,
+      presenceReady: true,
+      selfId: this.playerId
+    });
+    this.updatePlayersList();
+    this.updateHostControls();
   }
 
   updatePlayersList() {
@@ -236,16 +498,20 @@ export class WaitingRoom {
       });
     }
     
-    // Update status text
-    this.roomStatus.textContent = `${this.players.length}/${maxPlayers} players`;
+    // Update status text (keep the rejoin notice visible while reconnecting)
+    if (!this.rejoinPending) {
+      this.roomStatus.textContent = `${this.players.length}/${maxPlayers} players`;
+    }
   }
 
   updateHostControls() {
     if (this.isHost) {
       this.hostControls.classList.remove('hidden');
       
-      // Can only start with 2+ players
-      const canStart = this.players.length >= 2;
+      // Only connected players (and AI) count - offline lobby ghosts can't
+      // be started as players
+      const { active } = partitionLobbyPlayers(this.players);
+      const canStart = active.length >= 2;
       this.startGameButton.disabled = !canStart;
       
       // Can only add AI if not full
@@ -299,25 +565,42 @@ export class WaitingRoom {
   }
 
   async handleStartGame() {
-    if (!this.isHost || this.players.length < 2) return;
+    if (!this.isHost) return;
+
+    // Exclude disconnected lobby ghosts and reseat the active roster so DB
+    // player_index matches the seats in the host's GameState (rejoin lookup).
+    const { active, ghosts } = prepareLobbyStart(this.players);
+    if (active.length < 2) {
+      this.updateHostControls();
+      return;
+    }
     
     this.startGameButton.disabled = true;
     this.startGameButton.innerHTML = '<span class="spinner"></span> Starting...';
     
     try {
+      await syncRoomRosterForStart(this.room.id, active, ghosts);
+
       // Update room status to 'playing'
       await updateRoomStatus(this.room.id, 'playing');
+
+      this.active = false;
+      this.stopHostWatcher();
+      // The host cannot resume an in-progress game after a page refresh (no
+      // host migration), so don't offer "Rejoin last game" on the host.
+      clearLastRoomCode();
       
       // Emit event to start the game
       EventBus.emit('multiplayer:startGame', {
         room: this.room,
-        players: this.players,
+        players: active,
         isHost: this.isHost,
         realtimeSync: this.realtimeSync
       });
       
     } catch (error) {
       console.error('Failed to start game:', error);
+      this.active = true;
       alert(error.message);
       this.startGameButton.disabled = false;
       this.startGameButton.textContent = '🎮 Start Game';
@@ -327,9 +610,15 @@ export class WaitingRoom {
   onGameStarted(payload) {
     // Non-host clients receive this event
     if (!this.isHost) {
+      this.active = false;
+      this.stopHostWatcher();
+      this.cleanupRejoinWaiters();
+      const roster = Array.isArray(payload?.players) && payload.players.length > 0
+        ? payload.players
+        : this.players;
       EventBus.emit('multiplayer:startGame', {
         room: this.room,
-        players: this.players,
+        players: roster,
         isHost: false,
         realtimeSync: this.realtimeSync,
         initialState: payload.state
@@ -339,6 +628,14 @@ export class WaitingRoom {
 
   async handleLeaveRoom() {
     if (!this.room) return;
+    
+    this.active = false;
+    this.rejoinPending = false;
+    this.stopHostWatcher();
+    this.cleanupRejoinWaiters();
+    clearTimeout(this.hostRefreshTimer);
+    this.hostRefreshTimer = null;
+    clearLastRoomCode();
     
     try {
       // Disconnect realtime
@@ -363,6 +660,8 @@ export class WaitingRoom {
       this.room = null;
       this.players = [];
       this.isHost = false;
+      this.presenceReady = false;
+      this.onlineIds = [];
       
     } catch (error) {
       console.error('Failed to leave room:', error);
@@ -391,6 +690,11 @@ export class WaitingRoom {
   }
 
   destroy() {
+    this.active = false;
+    this.stopHostWatcher();
+    this.cleanupRejoinWaiters();
+    clearTimeout(this.hostRefreshTimer);
+    this.hostRefreshTimer = null;
     if (this.realtimeSync) {
       this.realtimeSync.disconnect();
       this.realtimeSync = null;

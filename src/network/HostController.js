@@ -20,6 +20,7 @@ export class HostController {
     this.playerId = getPlayerId();
     this.gameController = null;
     this.gameState = null;
+    this.roomPlayers = []; // Active roster (normalized player_index) sent into the game
     this.playerIdToIndex = new Map(); // Map network player IDs to game player indices
     this.aiPlayers = new Map(); // Map player indices to AI instances for takeover
     this.pendingActions = [];
@@ -38,6 +39,7 @@ export class HostController {
   initialize(gameController, roomPlayers) {
     this.gameController = gameController;
     this.gameState = gameController.gameState;
+    this.roomPlayers = (roomPlayers || []).map(player => ({ ...player }));
     
     // Build player ID mapping
     roomPlayers.forEach(player => {
@@ -47,6 +49,11 @@ export class HostController {
     // Set up action listener
     this.realtimeSync.onPlayerAction = (action) => {
       this._handlePlayerAction(action);
+    };
+
+    // A rejoining client asks for the current authoritative snapshot
+    this.realtimeSync.onStateRequest = (payload) => {
+      this._handleStateRequest(payload);
     };
     
     // Set up AI takeover listener
@@ -382,8 +389,23 @@ export class HostController {
     if (playerIndex === undefined) return;
     if (!this.gameState) return;
 
+    // restoreSeat is a no-op unless the AI actually took this seat over
     console.log(`Removing AI takeover for player ${playerIndex}`);
     this.gameController.restoreSeat(playerIndex);
+  }
+
+  /**
+   * Reply to a rejoin snapshot request with the live state. Also make sure a
+   * seat that an AI took over is handed back before the snapshot goes out so
+   * the returning player immediately gets their pending prompt.
+   * @param {{playerId?: string}} payload
+   */
+  _handleStateRequest(payload = {}) {
+    if (!this.gameState) return;
+    if (payload.playerId) {
+      this._removeAITakeover(payload.playerId);
+    }
+    this._broadcastStateUpdate();
   }
 
   /**
@@ -418,9 +440,10 @@ export class HostController {
   startGame() {
     if (!this.gameController || !this.gameState) return;
     
-    // Broadcast initial state to clients
+    // Broadcast initial state to clients together with the active roster so
+    // clients seat themselves with the same normalized player_index values.
     const initialState = this.gameState.toJSON();
-    this.realtimeSync.broadcastGameStarted(initialState);
+    this.realtimeSync.broadcastGameStarted(initialState, this.roomPlayers);
   }
 
   /**
@@ -429,6 +452,10 @@ export class HostController {
   destroy() {
     this.aiPlayers.clear();
     this.pendingActions = [];
+    if (this.realtimeSync) {
+      this.realtimeSync.onStateRequest = null;
+      this.realtimeSync.onPlayerAction = null;
+    }
   }
 }
 
