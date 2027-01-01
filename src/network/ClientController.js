@@ -107,23 +107,39 @@ export class ClientController {
    */
   _loadState(state) {
     this.gameState.fromJSON(state);
-    
+
     // The snapshot describes the host's screen (only the host's own seat is
     // 'human'), so re-mark ours or this browser would render itself idle.
     this.gameState.applyLocalSeat(this.localPlayerIndex);
-    
-    // Sync visuals (tokens, houses, HUD)
+
+    // Records that are new in THIS snapshot drive the visual catch-up:
+    // dice rolls and token walks, matching what the host's screen shows live.
+    const { events, lastEventId } = collectNewSnapshotEvents(
+      this.gameState.recentEvents, this.lastEventId
+    );
+    this.lastEventId = lastEventId;
+    const movingPlayerIds = new Set(
+      events
+        .filter(record => record.event === 'player:moved')
+        .map(record => record.data?.playerId)
+        .filter(id => Number.isInteger(id))
+    );
+
+    // Sync visuals (tokens, houses, HUD). Tokens that are about to be
+    // animated are skipped so they are not teleported before their walk.
     if (this.gameController) {
-      this.gameController.syncLoadedVisuals();
+      this.gameController.syncLoadedVisuals(movingPlayerIds);
     }
-    
+
     // Rebuild the action panel for whoever is on turn now
     this._updateUI();
-    
-    // Replay cards / rent / tax / bankruptcy notifications this client hasn't
-    // shown yet (display only; never mutates game state)
-    this._replaySnapshotEvents();
-    
+
+    // Mirror the host's dice and movement animations, then replay the
+    // cards / rent / tax / bankruptcy / board notifications this client
+    // hasn't shown yet (display only; never mutates game state)
+    this._replayAnimations(events);
+    this._replaySnapshotEvents(events);
+
     // Re-open any dialog that is waiting for an answer from this player
     this._syncPendingPrompts();
 
@@ -150,19 +166,69 @@ export class ClientController {
   /**
    * Show unseen snapshot notifications once. The event log is carried in full
    * in every snapshot, so later snapshots don't re-show an already-seen card
-   * or message.
+   * or message. `_loadState` passes the precomputed unseen events.
    */
-  _replaySnapshotEvents() {
-    const { events, lastEventId } = collectNewSnapshotEvents(
-      this.gameState.recentEvents,
-      this.lastEventId
-    );
-    this.lastEventId = lastEventId;
+  _replaySnapshotEvents(events) {
     for (const record of events) {
       const resolved = resolveSnapshotEvent(this.gameState, record);
       if (resolved) {
         EventBus.emit(resolved.event, resolved.data);
       }
+    }
+  }
+
+  /**
+   * Mirror the host's animations for records that are new in this snapshot:
+   * the 3D dice roll and the token walk. The host fires these live from its
+   * own game loop; a client rebuilds them from the snapshot event log so the
+   * join side sees the same movement instead of a teleport. Purely visual -
+   * the snapshot's state is already authoritative.
+   */
+  _replayAnimations(events) {
+    if (!this.gameController) return;
+    for (const record of events) {
+      if (record.event === 'dice:rolled') {
+        this._replayDiceRoll(record.data);
+      } else if (record.event === 'player:moved') {
+        this._replayTokenWalk(record.data);
+      }
+    }
+  }
+
+  // Roll the 3D dice like the host's screen does (fire and forget - the
+  // callback settles the HUD display when the tumbling stops)
+  _replayDiceRoll(data) {
+    const diceRenderer = this.gameController?.diceRenderer;
+    if (!diceRenderer || !data) return;
+    const hud = this.gameController.hud;
+    try {
+      hud?.startDiceRollAnimation?.();
+      diceRenderer.roll(data.die1, data.die2, () => {
+        hud?.stopDiceRollAnimation?.();
+        hud?.updateDiceDisplay?.(data.die1, data.die2);
+      });
+    } catch (error) {
+      console.warn('Client dice replay failed:', error);
+      hud?.stopDiceRollAnimation?.();
+      hud?.updateDiceDisplay?.(data.die1, data.die2);
+    }
+  }
+
+  // Walk the token through the same spaces the host's token walked
+  _replayTokenWalk(data) {
+    const tokenRenderer = this.gameController?.tokenRenderer;
+    const player = this.gameState.players.find(p => p.id === data?.playerId);
+    if (!tokenRenderer || !player) return;
+    try {
+      // Start from the space the walk began on (also corrects a walk that is
+      // still in flight from a previous snapshot - doubles roll again)
+      tokenRenderer.setTokenPosition(player.id, data.from);
+      tokenRenderer.animateMove({
+        player, from: data.from, to: data.to, spaces: data.spaces
+      });
+    } catch (error) {
+      console.warn('Client move replay failed:', error);
+      tokenRenderer.setTokenPosition?.(player.id, data.to);
     }
   }
 

@@ -103,6 +103,9 @@ export class GameState {
     const roll = this.dice.roll();
     this.lastDiceRoll = roll;
 
+    this.recordSnapshotEvent('dice:rolled', {
+      playerId: player.id, die1: roll.die1, die2: roll.die2
+    });
     eventBus.emit('dice:rolled', { player, roll });
 
     if (roll.isDoubles) {
@@ -128,6 +131,9 @@ export class GameState {
     const roll = this.dice.roll();
     this.lastDiceRoll = roll;
 
+    this.recordSnapshotEvent('dice:rolled', {
+      playerId: player.id, die1: roll.die1, die2: roll.die2
+    });
     eventBus.emit('dice:rolled', { player, roll, inJail: true });
 
     if (roll.isDoubles) {
@@ -217,11 +223,14 @@ export class GameState {
       eventBus.emit('player:moneyChanged', { player, amount: GO_SALARY, reason: 'Passed GO' });
     }
 
-    eventBus.emit('player:moved', { 
-      player, 
-      from: oldPosition, 
+    this.recordSnapshotEvent('player:moved', {
+      playerId: player.id, from: oldPosition, to: player.position, spaces
+    });
+    eventBus.emit('player:moved', {
+      player,
+      from: oldPosition,
       to: player.position,
-      spaces 
+      spaces
     });
 
     // Handle landing
@@ -565,13 +574,17 @@ export class GameState {
       eventBus.emit('player:moneyChanged', { player, amount: GO_SALARY, reason: 'Passed GO' });
     }
     
-    eventBus.emit('player:moved', { 
-      player, 
-      from: oldPosition, 
+    this.recordSnapshotEvent('player:moved', {
+      playerId: player.id, from: oldPosition, to: player.position,
+      spaces: (destination - oldPosition + 40) % 40
+    });
+    eventBus.emit('player:moved', {
+      player,
+      from: oldPosition,
       to: player.position,
       spaces: (destination - oldPosition + 40) % 40
     });
-    
+
     this.handleLanding(player);
   }
 
@@ -581,13 +594,16 @@ export class GameState {
     const newPosition = (player.position + card.spaces + 40) % 40;
     player.position = newPosition;
     
-    eventBus.emit('player:moved', { 
-      player, 
-      from: oldPosition, 
+    this.recordSnapshotEvent('player:moved', {
+      playerId: player.id, from: oldPosition, to: player.position, spaces: card.spaces
+    });
+    eventBus.emit('player:moved', {
+      player,
+      from: oldPosition,
       to: player.position,
       spaces: card.spaces
     });
-    
+
     this.handleLanding(player);
   }
 
