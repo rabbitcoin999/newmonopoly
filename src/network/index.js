@@ -12,6 +12,7 @@ export {
   joinRoom, 
   leaveRoom, 
   syncRoomRosterForStart,
+  removeDisconnectedLobbyPlayer,
   getPublicRooms, 
   getRoomDetails,
   addAIPlayer,

@@ -75,6 +75,7 @@ export const CONNECTION_STATUS = {
 
 // Multiplayer constants
 export const DISCONNECT_GRACE_PERIOD = 30000; // 30 seconds before AI takeover
+export const LOBBY_GHOST_GRACE_MS = 10000; // lobby seat of a tab-closed player is freed after 10s
 export const ROOM_CODE_LENGTH = 6;
 
 // Game phases

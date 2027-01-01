@@ -299,18 +299,29 @@ export class MultiplayerScreen {
    * Route a successful join: waiting rooms go to the lobby, while an existing
    * player rejoining a room that is already playing goes straight to the game
    * (the waiting room connects realtime, requests a fresh snapshot and starts).
+   * @param {Object} result join result
+   * @param {Object} [options]
+   * @param {HTMLElement} [options.errorTarget] element to show join errors
+   *   next to; defaults to the Join Room button so the message is visible on
+   *   the screen the user is actually looking at.
    */
-  handleJoinSuccess({ room, player, players, isRejoin = false }) {
+  handleJoinSuccess({ room, player, players, isRejoin = false }, { errorTarget = null } = {}) {
     setLastRoomCode(room.code);
 
     if (isRejoin && room.status === 'playing') {
       if (player.is_host) {
         clearLastRoomCode();
+        this.refreshRejoinButton();
+        // Show the explanation next to the button the user clicked. Parking
+        // it on the (hidden) setup screen made the Join button look broken.
+        const target = errorTarget || this.joinButton;
+        if (!errorTarget && this.currentTab !== 'join') {
+          this.switchTab('join');
+        }
         this.showError(
-          this.rejoinButton || this.joinButton,
+          target,
           'The host cannot rejoin an in-progress game after refreshing. Please start a new game.'
         );
-        this.refreshRejoinButton();
         return;
       }
       EventBus.emit('multiplayer:roomJoined', {
@@ -355,7 +366,9 @@ export class MultiplayerScreen {
         playerName: getPlayerName(),
         token: getPreferredToken()
       });
-      this.handleJoinSuccess(result);
+      // Errors must land next to this (visible) rejoin button, not on the
+      // multiplayer screen that is hidden behind the setup screen.
+      this.handleJoinSuccess(result, { errorTarget: btn || this.rejoinButton });
     } catch (error) {
       console.error('Failed to rejoin room:', error);
       const message = error.message || 'Failed to rejoin game';

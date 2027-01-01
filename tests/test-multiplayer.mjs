@@ -18,7 +18,8 @@ import {
   applyLobbyPresence,
   partitionLobbyPlayers,
   normalizeLobbyPlayerIndices,
-  prepareLobbyStart
+  prepareLobbyStart,
+  selectLobbyGhostsToRemove
 } from '../src/network/lobbyState.js';
 import { HostWatcher } from '../src/network/HostWatcher.js';
 import {
@@ -30,7 +31,8 @@ import { showHostDisconnectedAndExit } from '../src/network/hostDisconnect.js';
 import {
   joinRoom,
   isPlayerOnlineInRoom,
-  syncRoomRosterForStart
+  syncRoomRosterForStart,
+  removeDisconnectedLobbyPlayer
 } from '../src/network/RoomManager.js';
 import { ClientController } from '../src/network/ClientController.js';
 import EventBus from '../src/utils/EventBus.js';
@@ -653,6 +655,124 @@ console.log('\n--- lobbyState ---');
     prepared.active.map(p => `${p.id}:${p.player_index}`).join(',') === 'a:0,ai:1' &&
     prepared.ghosts.map(p => p.id).join(',') === 'g' &&
     players[0].player_index === 3);
+}
+
+console.log('\n--- lobby seat freeing ---');
+
+// selectLobbyGhostsToRemove: pick gone humans, skip host/AI/self, handle cancels.
+{
+  const players = [
+    { id: 'r1', player_id: 'p1', is_host: true, is_ai: false, is_connected: true },
+    { id: 'r2', player_id: 'p2', is_host: false, is_ai: false, is_connected: true },
+    { id: 'r3', player_id: 'ai1', is_host: false, is_ai: true, is_connected: true },
+    { id: 'r4', player_id: 'p4', is_host: false, is_ai: false, is_connected: true }
+  ];
+
+  const offline = selectLobbyGhostsToRemove(players, {
+    onlineIds: ['p1', 'p4'], presenceReady: true, selfId: 'p1', pendingIds: []
+  });
+  check('selectLobbyGhostsToRemove: gone human flagged, host/AI/self skipped',
+    offline.toRemove.map(p => p.player_id).join(',') === 'p2' &&
+    offline.toCancel.length === 0);
+
+  const alreadyPending = selectLobbyGhostsToRemove(players, {
+    onlineIds: ['p1'], presenceReady: true, selfId: 'p1', pendingIds: ['p2']
+  });
+  check('selectLobbyGhostsToRemove: pending ghost not scheduled twice',
+    alreadyPending.toRemove.map(p => p.player_id).join(',') === 'p4' &&
+    alreadyPending.toCancel.length === 0);
+
+  const returned = selectLobbyGhostsToRemove(players, {
+    onlineIds: ['p1', 'p2'], presenceReady: true, selfId: 'p1', pendingIds: ['p2']
+  });
+  check('selectLobbyGhostsToRemove: returning ghost cancels pending removal',
+    returned.toRemove.map(p => p.player_id).join(',') === 'p4' &&
+    returned.toCancel.join(',') === 'p2');
+
+  const notReady = selectLobbyGhostsToRemove(players, {
+    onlineIds: [], presenceReady: false, selfId: 'p1', pendingIds: []
+  });
+  check('selectLobbyGhostsToRemove: nothing removed before presence sync',
+    notReady.toRemove.length === 0 && notReady.toCancel.length === 0);
+
+  const empty = selectLobbyGhostsToRemove(null, {});
+  check('selectLobbyGhostsToRemove: null roster is safe',
+    empty.toRemove.length === 0 && empty.toCancel.length === 0);
+}
+
+// removeDisconnectedLobbyPlayer: deletes only the ghost's row in the DB.
+{
+  const client = createFakeClient({
+    rooms: [WAITING_ROOM],
+    players: [
+      { ...ROSTER[0] },
+      { ...ROSTER[1] },
+      {
+        id: 'row-ai', room_id: ROOM_ID, player_id: 'ai-1', player_name: 'AI 1',
+        token: 'hat', player_index: 2, is_host: false, is_ai: true,
+        is_connected: true, ai_takeover: false
+      }
+    ]
+  });
+
+  await removeDisconnectedLobbyPlayer(ROOM_ID, 'p2', { client });
+  check('removeDisconnectedLobbyPlayer: ghost row deleted',
+    !client.db.room_players.some(p => p.player_id === 'p2'));
+  check('removeDisconnectedLobbyPlayer: host and AI rows untouched',
+    client.db.room_players.some(p => p.player_id === 'p1') &&
+    client.db.room_players.some(p => p.player_id === 'ai-1'));
+
+  await removeDisconnectedLobbyPlayer(ROOM_ID, 'p2', { client });
+  check('removeDisconnectedLobbyPlayer: already-removed row is a no-op',
+    client.db.room_players.length === 2);
+
+  const errorClient = {
+    from: () => ({
+      delete: () => ({
+        eq: () => ({
+          eq: () => ({
+            eq: async () => ({ error: { message: 'delete boom' } })
+          })
+        })
+      })
+    })
+  };
+  let error = null;
+  try {
+    await removeDisconnectedLobbyPlayer(ROOM_ID, 'p1', { client: errorClient });
+  } catch (err) {
+    error = err;
+  }
+  check('removeDisconnectedLobbyPlayer: surfaces delete errors',
+    !!error && /delete boom/.test(error.message));
+}
+
+// Once the ghost row is gone, a new player can join the waiting room that
+// previously reported "Room is full".
+{
+  const client = createFakeClient({
+    rooms: [{ ...WAITING_ROOM, max_players: 2 }],
+    players: ROSTER.map(p => ({ ...p, is_connected: true, ai_takeover: false }))
+  });
+  let error = null;
+  try {
+    await joinRoom('ABC123', { playerName: 'New', token: 'hat' }, { client, playerId: 'p3' });
+  } catch (err) {
+    error = err;
+  }
+  check('joinRoom: ghost still holding seat blocks new player',
+    !!error && /full/i.test(error.message));
+
+  // Host frees the seat (lobby ghost removal), the newcomer gets in.
+  await removeDisconnectedLobbyPlayer(ROOM_ID, 'p2', { client });
+  const result = await joinRoom(
+    'ABC123',
+    { playerName: 'New', token: 'hat' },
+    { client, playerId: 'p3' }
+  );
+  check('joinRoom: freed seat lets a new player join', result.isRejoin === false);
+  check('joinRoom: new player fills the room to max',
+    client.db.room_players.length === 2);
 }
 
 console.log('\n--- HostWatcher ---');
