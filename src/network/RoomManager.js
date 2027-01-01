@@ -14,34 +14,44 @@ function resolvePlayerId(deps) {
 /**
  * Check whether this player ID is already present on the room's realtime
  * channel (i.e. another tab/window is already in this room).
- * A short timeout resolves false (never blocks a real rejoin forever).
+ *
+ * Presence from a tab that was just refreshed/closed can linger for a few
+ * seconds, so a single snapshot is not enough: the probe polls and only
+ * reports "online" (a real duplicate tab) once the presence has stayed up for
+ * `lingerMs`. If the presence clears meanwhile, the rejoin is allowed. If the
+ * channel never syncs, the overall timeout resolves false so a real rejoin is
+ * never blocked indefinitely.
+ *
  * @param {string} roomCode
  * @param {string} playerId
  * @param {Object} [options]
  * @param {Object} [options.client] Supabase-compatible client
- * @param {number} [options.timeoutMs]
+ * @param {number} [options.lingerMs] how long a stable online presence is
+ *   tolerated before declaring a duplicate (default 5s)
+ * @param {number} [options.settleMs] poll cadence (default 300ms)
+ * @param {number} [options.timeoutMs] overall deadline (default linger + 2s)
  * @returns {Promise<boolean>}
  */
 export async function isPlayerOnlineInRoom(roomCode, playerId, options = {}) {
   const client = options.client || supabase;
-  const timeoutMs = options.timeoutMs ?? 1000;
-  // If presence says the player is online, wait briefly for a queued leave
-  // (e.g. the old tab was just refreshed) before rejecting the rejoin.
-  const settleMs = options.settleMs ?? 300;
+  const lingerMs = options.lingerMs ?? 5000;
+  const pollMs = Math.max(25, Math.min(options.settleMs ?? 300, 300));
+  const timeoutMs = options.timeoutMs ?? (lingerMs + 2000);
   if (!client || typeof client.channel !== 'function') return false;
 
   return new Promise((resolve) => {
     let settled = false;
     let channel = null;
     let timeoutTimer = null;
-    let settleTimer = null;
+    let pollTimer = null;
     let synced = false;
+    let sawOnline = false;
 
     const finish = (online) => {
       if (settled) return;
       settled = true;
       if (timeoutTimer) clearTimeout(timeoutTimer);
-      if (settleTimer) clearTimeout(settleTimer);
+      if (pollTimer) clearInterval(pollTimer);
       try {
         if (channel) {
           if (typeof client.removeChannel === 'function') {
@@ -67,13 +77,18 @@ export async function isPlayerOnlineInRoom(roomCode, playerId, options = {}) {
     const checkState = () => {
       if (settled || !synced) return;
       const online = isPresenceOnline(readPresence(), playerId);
-      if (!online) {
+      if (online) {
+        sawOnline = true;
+        return;
+      }
+      if (sawOnline) {
+        // The presence we saw was a stale entry from a tab that just went
+        // away - let the real rejoin through.
         finish(false);
         return;
       }
-      if (!settleTimer) {
-        settleTimer = setTimeout(() => finish(true), settleMs);
-      }
+      // Definitively offline and never seen online.
+      finish(false);
     };
 
     try {
@@ -85,7 +100,8 @@ export async function isPlayerOnlineInRoom(roomCode, playerId, options = {}) {
         }
       });
 
-      timeoutTimer = setTimeout(() => finish(false), timeoutMs);
+      timeoutTimer = setTimeout(() => finish(sawOnline), timeoutMs);
+      pollTimer = setInterval(checkState, pollMs);
 
       channel.on('presence', { event: 'sync' }, () => {
         synced = true;
@@ -252,8 +268,9 @@ export async function joinRoom(roomCode, { playerName, token } = {}, deps = {}) 
     // presence so a real rejoin still goes through.
     const isOnline = await isPlayerOnlineInRoom(room.code, playerId, {
       client,
-      timeoutMs: deps.presenceProbeTimeoutMs,
-      settleMs: deps.presenceProbeSettleMs
+      lingerMs: deps.presenceProbeLingerMs,
+      settleMs: deps.presenceProbeSettleMs,
+      timeoutMs: deps.presenceProbeTimeoutMs
     });
     if (isOnline) {
       throw new Error('This player is already connected to this room in another tab or window. Close the other tab and try again.');

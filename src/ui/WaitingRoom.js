@@ -271,8 +271,8 @@ export class WaitingRoom {
     this.rejoinReady = true;
     this.roomStatus.textContent = 'Rejoining game...';
 
-    this.startHostWatcher(this.room.host_id || this.players.find(p => p.is_host)?.player_id || null);
-
+    // Register the snapshot request machinery first: a watcher failure must
+    // never prevent the rejoin from asking the host for state.
     if (this.earlyRejoinState) {
       const early = this.earlyRejoinState;
       this.earlyRejoinState = null;
@@ -292,6 +292,8 @@ export class WaitingRoom {
       this.cleanupRejoinWaiters();
       this.failRejoin('Could not rejoin the game. The host may be offline.');
     }, 15000);
+
+    this.startHostWatcher(this.room.host_id || this.players.find(p => p.is_host)?.player_id || null);
   }
 
   onRejoinStateUpdate(payload) {

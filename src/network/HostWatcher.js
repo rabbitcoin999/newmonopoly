@@ -10,8 +10,10 @@ export class HostWatcher {
     hostId = null,
     gracePeriod = DISCONNECT_GRACE_PERIOD,
     onHostLost = null,
-    setTimeoutFn = setTimeout,
-    clearTimeoutFn = clearTimeout
+    // Wrapped so the browser's window.setTimeout is never invoked with a
+    // foreign `this` (Chrome throws "Illegal invocation" for that).
+    setTimeoutFn = (fn, ms) => setTimeout(fn, ms),
+    clearTimeoutFn = (id) => clearTimeout(id)
   } = {}) {
     this.hostId = hostId;
     this.gracePeriod = gracePeriod;

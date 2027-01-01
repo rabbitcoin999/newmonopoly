@@ -335,7 +335,7 @@ const ROSTER = [
     await joinRoom(
       'ABC123',
       { playerName: 'Guest', token: 'dog' },
-      { client, playerId: 'p2', presenceProbeTimeoutMs: 120, presenceProbeSettleMs: 10 }
+      { client, playerId: 'p2', presenceProbeTimeoutMs: 500, presenceProbeSettleMs: 10, presenceProbeLingerMs: 60 }
     );
   } catch (err) {
     error = err;
@@ -399,13 +399,26 @@ const ROSTER = [
     presence: { p2: [{ playerId: 'p2' }] }, autoSync: true
   });
   const online = await isPlayerOnlineInRoom('abc123', 'p2', {
-    client: onlineClient, timeoutMs: 100, settleMs: 10
+    client: onlineClient, timeoutMs: 400, settleMs: 10, lingerMs: 60
   });
-  check('isPlayerOnlineInRoom: online detected after settle', online === true);
+  check('isPlayerOnlineInRoom: stable presence reported online after linger', online === true);
   check('isPlayerOnlineInRoom: channel removed after probe',
     onlineClient.channels[0].removed === true);
   check('isPlayerOnlineInRoom: channel name is uppercased',
     onlineClient.channels[0].name === 'room:ABC123');
+
+  // A presence that clears while probing (tab was just refreshed) is stale:
+  // the real rejoin must be allowed.
+  const staleClient = createFakeClient({
+    presence: { p2: [{ playerId: 'p2' }] }, autoSync: true
+  });
+  staleClient.onChannel = channel => {
+    setTimeout(() => channel.emitSync({}), 40);
+  };
+  const stale = await isPlayerOnlineInRoom('ABC123', 'p2', {
+    client: staleClient, lingerMs: 400, settleMs: 25, timeoutMs: 1200
+  });
+  check('isPlayerOnlineInRoom: lingering presence that clears allows rejoin', stale === false);
 
   const offlineClient = createFakeClient({ presence: {}, autoSync: true });
   const offline = await isPlayerOnlineInRoom('ABC123', 'p2', {
