@@ -1970,7 +1970,7 @@ console.log('\n--- board notices reach clients via the snapshot event log ---');
   hostState.sellHouse(1);
   hostState.mortgageProperty(1);
   hostState.players[0].position = 39;
-  hostState.movePlayer(hostState.players[0], 3); // pass GO by roll
+  hostState.movePlayer(hostState.players[0], 1); // pass GO, land on GO (no card draw)
   hostState.players[0].position = 39;
   hostState.executeMoveCard(hostState.players[0], { type: 'move', destination: 5, text: 'test' });
   hostState.payJailBail();             // not in jail -> false, no record
@@ -2046,7 +2046,9 @@ console.log('\n--- clients replay dice and movement animations from snapshots --
   check('movement record is plain data',
     moveRecord.data.playerId === 0 &&
     moveRecord.data.from === 0 &&
-    moveRecord.data.to === host.position &&
+    // the roll move always ends on the rolled total; a follow-up card move
+    // may exist after it, so assert the record, not the final position
+    moveRecord.data.to === roll.total &&
     moveRecord.data.spaces === roll.total);
 
   // A card move records its movement too
