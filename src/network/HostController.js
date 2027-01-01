@@ -55,6 +55,14 @@ export class HostController {
     this.realtimeSync.onStateRequest = (payload) => {
       this._handleStateRequest(payload);
     };
+
+    // Missed messages are not replayed: when the host's own channel comes
+    // back it re-broadcasts the current state so clients that lost updates
+    // while the host was offline catch up. Replaces the waiting room's
+    // lobby-recovery handler on the same channel.
+    this.realtimeSync.onReconnect = () => {
+      this._broadcastStateUpdate();
+    };
     
     // Set up AI takeover listener
     this.presenceManager.onAITakeover = (playerId, playerInfo) => {
@@ -455,6 +463,7 @@ export class HostController {
     if (this.realtimeSync) {
       this.realtimeSync.onStateRequest = null;
       this.realtimeSync.onPlayerAction = null;
+      this.realtimeSync.onReconnect = null;
     }
   }
 }

@@ -55,6 +55,14 @@ export class ClientController {
     this.realtimeSync.onGameStarted = (payload) => {
       this._handleGameStarted(payload);
     };
+
+    // A reconnected channel does not replay missed messages: ask the host
+    // for a fresh snapshot so this browser catches up (e.g. the turn passed
+    // to us while we were offline and the host is now waiting). Replaces the
+    // waiting room's lobby-recovery handler on the same channel.
+    this.realtimeSync.onReconnect = () => {
+      this.realtimeSync.requestState();
+    };
     
     console.log('ClientController initialized, local player index:', this.localPlayerIndex);
   }
@@ -452,6 +460,7 @@ export class ClientController {
   destroy() {
     this.realtimeSync.onStateUpdate = null;
     this.realtimeSync.onGameStarted = null;
+    this.realtimeSync.onReconnect = null;
   }
 }
 

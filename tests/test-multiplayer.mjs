@@ -37,6 +37,7 @@ import {
 } from '../src/network/RoomManager.js';
 import { RealtimeSync } from '../src/network/RealtimeSync.js';
 import { ClientController } from '../src/network/ClientController.js';
+import { HostController } from '../src/network/HostController.js';
 import { WaitingRoom } from '../src/ui/WaitingRoom.js';
 import EventBus from '../src/utils/EventBus.js';
 
@@ -1751,6 +1752,97 @@ console.log('\n--- ClientController snapshot replay + pending Roll Dice gating -
       shouldProcessCardAcknowledgment({ isMultiplayer: true, isHost: false }) === false);
   } finally {
     unsubs.forEach(unsub => unsub());
+    globalThis.localStorage = previousStorage;
+  }
+}
+
+console.log('\n--- in-game reconnect sync (turn deadlock fix) ---');
+
+// Client direction: when the game starts, ClientController replaces the
+// waiting room's onReconnect with "ask the host for a fresh snapshot".
+{
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = makeFakeStorage({ monopoly_player_id: 'net-local' });
+  try {
+    const realtimeSync = {
+      onStateUpdate: null,
+      onGameStarted: null,
+      onReconnect: null,
+      requestStateCalls: 0,
+      requestState() { this.requestStateCalls++; }
+    };
+    const lobbyHandler = () => {}; // what WaitingRoom.enterRoom arms
+    realtimeSync.onReconnect = lobbyHandler;
+
+    const gc = { gameState: newGame(['Host', 'Guest'], ['human', 'remote']) };
+    const cc = new ClientController('room-1', realtimeSync);
+    cc.initialize(gc, [
+      { player_id: 'net-host', player_index: 0 },
+      { player_id: 'net-local', player_index: 1 }
+    ]);
+
+    check('reconnect (client): game start replaces the lobby handler',
+      typeof realtimeSync.onReconnect === 'function' &&
+      realtimeSync.onReconnect !== lobbyHandler);
+
+    // The turn passed to us while offline: reconnecting must pull the
+    // host's snapshot (the state_update that announced our turn is gone).
+    realtimeSync.onReconnect();
+    check('reconnect (client): asks the host for a fresh snapshot',
+      realtimeSync.requestStateCalls === 1);
+
+    cc.destroy();
+    check('reconnect (client): destroy clears the handler',
+      realtimeSync.onReconnect === null);
+  } finally {
+    globalThis.localStorage = previousStorage;
+  }
+}
+
+// Host direction: when the game starts, HostController replaces the waiting
+// room's onReconnect with "re-broadcast the authoritative state".
+{
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = makeFakeStorage({ monopoly_player_id: 'net-host' });
+  try {
+    const realtimeSync = {
+      onPlayerAction: null,
+      onStateRequest: null,
+      onReconnect: null,
+      broadcasts: [],
+      broadcastState(state) { this.broadcasts.push(state); }
+    };
+    const lobbyHandler = () => {};
+    realtimeSync.onReconnect = lobbyHandler;
+
+    const hc = new HostController('room-1', realtimeSync, {
+      onAITakeover: null,
+      onPlayerReconnected: null
+    });
+    hc._setupGameEventListeners = () => {}; // keep the shared EventBus clean
+    hc.saveTimer = true; // skip the throttled crash-recovery DB write
+    hc.initialize({ gameState: newGame(['Host', 'Guest'], ['human', 'remote']) }, [
+      { player_id: 'net-host', player_index: 0 },
+      { player_id: 'net-guest', player_index: 1 }
+    ]);
+
+    check('reconnect (host): game start replaces the lobby handler',
+      typeof realtimeSync.onReconnect === 'function' &&
+      realtimeSync.onReconnect !== lobbyHandler);
+
+    // The host's channel dropped right after it passed the turn: reconnecting
+    // must re-broadcast so the guest (who missed the update) catches up.
+    realtimeSync.onReconnect();
+    check('reconnect (host): broadcasts the current state',
+      realtimeSync.broadcasts.length === 1 &&
+      Array.isArray(realtimeSync.broadcasts[0].players) &&
+      realtimeSync.broadcasts[0].players.length === 2);
+
+    hc.destroy();
+    check('reconnect (host): destroy clears the handler',
+      realtimeSync.onReconnect === null &&
+      realtimeSync.onStateRequest === null);
+  } finally {
     globalThis.localStorage = previousStorage;
   }
 }
