@@ -1,13 +1,22 @@
 // Waiting Room - Pre-game lobby showing players
-import { TOKENS, DISCONNECT_GRACE_PERIOD, LOBBY_GHOST_GRACE_MS } from '../utils/Constants.js';
-import { 
+import {
+  TOKENS,
+  DISCONNECT_GRACE_PERIOD,
+  LOBBY_GHOST_GRACE_MS,
+  LOBBY_SEAT_RESTORE_ATTEMPTS,
+  LOBBY_SEAT_RESTORE_RETRY_MS
+} from '../utils/Constants.js';
+import {
   getRoomDetails,
-  leaveRoom, 
-  addAIPlayer, 
+  leaveRoom,
+  addAIPlayer,
   removeAIPlayer,
   updateRoomStatus,
   syncRoomRosterForStart,
   removeDisconnectedLobbyPlayer,
+  joinRoom,
+  getPlayerName,
+  getPreferredToken,
   getPlayerId,
   supabase
 } from '../network/index.js';
@@ -21,6 +30,7 @@ import {
   prepareLobbyStart,
   selectLobbyGhostsToRemove
 } from '../network/lobbyState.js';
+import { delay } from '../utils/Helpers.js';
 import EventBus from '../utils/EventBus.js';
 
 export class WaitingRoom {
@@ -54,6 +64,13 @@ export class WaitingRoom {
 
     // Pending lobby-seat frees (host only): player_id -> timeout handle
     this.lobbyGhostTimers = new Map();
+
+    // Seat-restore state (guest whose row was freed while their page stayed
+    // open): last seat we held + guard against concurrent restore attempts.
+    // joinRoomFn is an injectable seam so tests can stub the rejoin.
+    this.myLastSeat = null;
+    this.seatRestorePending = false;
+    this.joinRoomFn = joinRoom;
 
     // Host-loss watcher (clients only; no host migration)
     this.hostWatcher = null;
@@ -93,12 +110,9 @@ export class WaitingRoom {
   }
 
   async enterRoom({ room, player, players, isHost, isRejoin = false }) {
-    // Clean up any previous lobby session/watchers
-    this.stopHostWatcher();
-    this.cleanupRejoinWaiters();
-    this.clearLobbyGhostTimers();
-    clearTimeout(this.hostRefreshTimer);
-    this.hostRefreshTimer = null;
+    // Clean up any previous lobby session/watchers (also drops a stale
+    // realtime channel after a seat-restore rejoin)
+    await this.disconnectLobbySession();
 
     this.room = room;
     this.isHost = isHost;
@@ -301,6 +315,114 @@ export class WaitingRoom {
     this.lobbyGhostTimers.clear();
   }
 
+  // === Seat restore (guest whose seat was freed) ===
+
+  /**
+   * Tear down the current lobby session's channels, watchers and timers
+   * without navigating anywhere.
+   */
+  async disconnectLobbySession() {
+    this.stopHostWatcher();
+    this.cleanupRejoinWaiters();
+    this.clearLobbyGhostTimers();
+    clearTimeout(this.hostRefreshTimer);
+    this.hostRefreshTimer = null;
+    if (this.realtimeSync) {
+      try { await this.realtimeSync.disconnect(); } catch { /* already gone */ }
+      this.realtimeSync = null;
+    }
+    if (this.dbSubscription) {
+      supabase.removeChannel(this.dbSubscription);
+      this.dbSubscription = null;
+    }
+  }
+
+  /**
+   * Clean up and return to the main menu with an explanation. Used when the
+   * lobby cannot go on for this browser: our seat was freed and cannot be
+   * restored, or the host is gone.
+   */
+  async exitLobbyToMenu(message, { clearLastRoom = false } = {}) {
+    this.active = false;
+    this.rejoinPending = false;
+    await this.disconnectLobbySession();
+    if (clearLastRoom) clearLastRoomCode();
+    this.hide();
+    document.getElementById('setup-screen').classList.add('active');
+    this.room = null;
+    this.players = [];
+    this.isHost = false;
+    this.presenceReady = false;
+    this.onlineIds = [];
+    this.myLastSeat = null;
+    if (message) alert(message);
+  }
+
+  /**
+   * The host freed our lobby seat because our connection was gone longer than
+   * the grace period, but this page is still open. While the room is still
+   * waiting, join again automatically with the same name (joinRoom picks
+   * another token if ours was taken). If that is impossible - room full,
+   * game already started, room gone - explain and return to the main menu
+   * instead of lingering in a lobby without a seat.
+   */
+  async handleOwnSeatRemoved() {
+    if (!this.active || this.isHost || !this.room || this.rejoinPending) return;
+    if (this.seatRestorePending) return;
+    this.seatRestorePending = true;
+
+    try {
+      if (this.room.status !== 'waiting') {
+        await this.exitLobbyToMenu(
+          'The game has already started without you. Returning to the main menu.',
+          { clearLastRoom: true }
+        );
+        return;
+      }
+
+      const name = this.myLastSeat?.player_name || getPlayerName();
+      const token = this.myLastSeat?.token || getPreferredToken();
+
+      let joined = null;
+      let lastError = null;
+      for (let attempt = 0; attempt < LOBBY_SEAT_RESTORE_ATTEMPTS && !joined; attempt++) {
+        if (attempt > 0) {
+          await delay(LOBBY_SEAT_RESTORE_RETRY_MS);
+          if (!this.active || !this.room) return; // lobby was left meanwhile
+        }
+        try {
+          joined = await this.joinRoomFn(this.room.code, { playerName: name, token });
+        } catch (error) {
+          lastError = error;
+          if (/full|already started|not found/i.test(error?.message || '')) break;
+        }
+      }
+
+      if (!joined) {
+        const raw = lastError?.message || '';
+        const message = /full/i.test(raw)
+          ? 'Room is full'
+          : (raw || 'You are no longer in this room.');
+        await this.exitLobbyToMenu(message, {
+          clearLastRoom: /not found|already started/i.test(raw)
+        });
+        return;
+      }
+
+      // Swap to the fresh seat: re-entering the lobby tears down the stale
+      // session (channels, watchers, timers) and reconnects with the new row.
+      await this.enterRoom({
+        room: joined.room,
+        player: joined.player,
+        players: joined.players,
+        isHost: false,
+        isRejoin: false
+      });
+    } finally {
+      this.seatRestorePending = false;
+    }
+  }
+
   // === Host watcher (clients only) ===
 
   startHostWatcher(hostId) {
@@ -398,16 +520,7 @@ export class WaitingRoom {
   }
 
   async failRejoin(message) {
-    this.active = false;
-    this.rejoinPending = false;
-    this.stopHostWatcher();
-    if (this.realtimeSync) {
-      try { await this.realtimeSync.disconnect(); } catch {}
-      this.realtimeSync = null;
-    }
-    this.hide();
-    document.getElementById('setup-screen').classList.add('active');
-    alert(message);
+    await this.exitLobbyToMenu(message);
   }
   
   /**
@@ -466,11 +579,16 @@ export class WaitingRoom {
     } else if (eventType === 'DELETE') {
       // A player left - remove from list
       if (oldRecord) {
+        const wasMe = oldRecord.player_id === this.playerId;
         this.players = mergePresence(this.players.filter(p => p.id !== oldRecord.id));
         this.updatePlayersList();
         this.updateHostControls();
         if (this.isHost) {
           this.broadcastPlayers();
+        } else if (wasMe) {
+          // The host freed our seat (our connection was gone longer than the
+          // lobby grace period) - get a seat back or leave with a message.
+          this.handleOwnSeatRemoved();
         }
       }
     } else if (eventType === 'UPDATE') {
@@ -519,11 +637,23 @@ export class WaitingRoom {
     });
     this.updatePlayersList();
     this.updateHostControls();
+    // A host roster without us means our row was freed (the DELETE event may
+    // have been missed while the connection was down) - restore or exit.
+    if (!this.isHost && !data.players.some(p => p.player_id === this.playerId)) {
+      this.handleOwnSeatRemoved();
+    }
   }
 
   updatePlayersList() {
     const maxPlayers = this.room?.max_players || 4;
-    
+
+    // Remember the seat we currently hold so a seat-restore rejoin can ask
+    // for the same name/token (joinRoom swaps the token if it was taken).
+    const mine = this.players.find(p => p.player_id === this.playerId);
+    if (mine) {
+      this.myLastSeat = { player_name: mine.player_name, token: mine.token };
+    }
+
     let html = '';
     
     // Render existing players
@@ -683,12 +813,23 @@ export class WaitingRoom {
   onGameStarted(payload) {
     // Non-host clients receive this event
     if (!this.isHost) {
-      this.active = false;
-      this.stopHostWatcher();
-      this.cleanupRejoinWaiters();
       const roster = Array.isArray(payload?.players) && payload.players.length > 0
         ? payload.players
         : this.players;
+      // The host starts the game with the active roster only. If we are not
+      // in it, our seat was freed after our connection dropped - entering the
+      // game would leave this browser without a seat (localPlayerIndex null).
+      if (!roster.some(p => p?.player_id === this.playerId)) {
+        this.exitLobbyToMenu(
+          'The game has started without you - your seat was freed after the connection dropped.',
+          { clearLastRoom: true }
+        );
+        return;
+      }
+
+      this.active = false;
+      this.stopHostWatcher();
+      this.cleanupRejoinWaiters();
       EventBus.emit('multiplayer:startGame', {
         room: this.room,
         players: roster,
@@ -701,42 +842,28 @@ export class WaitingRoom {
 
   async handleLeaveRoom() {
     if (!this.room) return;
-    
+
     this.active = false;
     this.rejoinPending = false;
-    this.stopHostWatcher();
-    this.cleanupRejoinWaiters();
-    this.clearLobbyGhostTimers();
-    clearTimeout(this.hostRefreshTimer);
-    this.hostRefreshTimer = null;
     clearLastRoomCode();
-    
+
     try {
-      // Disconnect realtime
-      if (this.realtimeSync) {
-        await this.realtimeSync.disconnect();
-        this.realtimeSync = null;
-      }
-      
-      // Unsubscribe from database changes
-      if (this.dbSubscription) {
-        supabase.removeChannel(this.dbSubscription);
-        this.dbSubscription = null;
-      }
-      
+      // Disconnect realtime + database channels and stop watchers
+      await this.disconnectLobbySession();
+
       // Leave the room
       await leaveRoom(this.room.id);
-      
+
       // Go back to setup screen
       this.hide();
       document.getElementById('setup-screen').classList.add('active');
-      
+
       this.room = null;
       this.players = [];
       this.isHost = false;
       this.presenceReady = false;
       this.onlineIds = [];
-      
+
     } catch (error) {
       console.error('Failed to leave room:', error);
     }
