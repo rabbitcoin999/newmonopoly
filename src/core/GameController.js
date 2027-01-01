@@ -1483,17 +1483,21 @@ export class GameController {
                       pending &&
                       pending.fromPlayer === this.localPlayerIndex;
     if (isWaiting) {
+      // Cancel an offer that is already on the table (carries its id)
       const id = pending.id;
       if (this.isHost) {
         this.hostController?.executeLocalAction('TRADE_CANCEL', { id });
       } else {
         this.clientController?.cancelTrade(id);
       }
+      // Hide the waiting view; if the network cancel was lost the next
+      // snapshot reopens it
+      this.tradeModal?.hideIfPending();
+      return;
     }
-    // A locally built offer (create mode) is cancelled locally; a lost
-    // network cancel is corrected by the next snapshot, which reopens the
-    // waiting view.
-    this.tradeModal?.hideIfPending();
+    // A locally built offer (create mode, before submit) only exists on this
+    // screen - cancelling it just closes the modal.
+    this.tradeModal?.hide();
   }
 
   acceptTrade(decidedByAI = false) {
