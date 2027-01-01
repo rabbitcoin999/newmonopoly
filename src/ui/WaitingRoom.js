@@ -1,5 +1,5 @@
 // Waiting Room - Pre-game lobby showing players
-import { TOKENS, DISCONNECT_GRACE_PERIOD } from '../utils/Constants.js';
+import { TOKENS, DISCONNECT_GRACE_PERIOD, LOBBY_GHOST_GRACE_MS } from '../utils/Constants.js';
 import { 
   getRoomDetails,
   leaveRoom, 
@@ -7,6 +7,7 @@ import {
   removeAIPlayer,
   updateRoomStatus,
   syncRoomRosterForStart,
+  removeDisconnectedLobbyPlayer,
   getPlayerId,
   supabase
 } from '../network/index.js';
@@ -17,7 +18,8 @@ import { clearLastRoomCode } from '../network/LastRoom.js';
 import {
   applyLobbyPresence,
   partitionLobbyPlayers,
-  prepareLobbyStart
+  prepareLobbyStart,
+  selectLobbyGhostsToRemove
 } from '../network/lobbyState.js';
 import EventBus from '../utils/EventBus.js';
 
@@ -49,6 +51,9 @@ export class WaitingRoom {
     this.presenceReady = false;
     this.onlineIds = [];
     this.hostRefreshTimer = null;
+
+    // Pending lobby-seat frees (host only): player_id -> timeout handle
+    this.lobbyGhostTimers = new Map();
 
     // Host-loss watcher (clients only; no host migration)
     this.hostWatcher = null;
@@ -91,6 +96,7 @@ export class WaitingRoom {
     // Clean up any previous lobby session/watchers
     this.stopHostWatcher();
     this.cleanupRejoinWaiters();
+    this.clearLobbyGhostTimers();
     clearTimeout(this.hostRefreshTimer);
     this.hostRefreshTimer = null;
 
@@ -183,6 +189,7 @@ export class WaitingRoom {
     this.updateHostControls();
     if (this.isHost) {
       this.scheduleHostRefresh();
+      this.scheduleLobbyGhostRemoval();
     }
   }
 
@@ -194,6 +201,7 @@ export class WaitingRoom {
     // updates the local flags immediately.
     if (this.isHost) {
       this.scheduleHostRefresh();
+      this.scheduleLobbyGhostRemoval();
     }
   }
 
@@ -229,6 +237,68 @@ export class WaitingRoom {
     } catch (error) {
       console.warn('Failed to refresh lobby players:', error);
     }
+  }
+
+  // === Lobby seat freeing (host only) ===
+
+  /**
+   * Free the seats of lobby players whose tab is gone. Without this the ghost
+   * rows keep the room "full" and new players see "Room is full" until the
+   * game starts. A short grace period first, so a player who is merely
+   * refreshing the page keeps their seat.
+   */
+  scheduleLobbyGhostRemoval() {
+    if (!this.isHost || !this.active || !this.room || this.room.status !== 'waiting') return;
+
+    const { toRemove, toCancel } = selectLobbyGhostsToRemove(this.players, {
+      onlineIds: this.onlineIds,
+      presenceReady: this.presenceReady,
+      selfId: this.playerId,
+      pendingIds: [...this.lobbyGhostTimers.keys()]
+    });
+
+    // Player came back before the grace period elapsed - keep their seat.
+    toCancel.forEach(playerId => {
+      clearTimeout(this.lobbyGhostTimers.get(playerId));
+      this.lobbyGhostTimers.delete(playerId);
+    });
+
+    toRemove.forEach(player => {
+      const timer = setTimeout(() => {
+        this.lobbyGhostTimers.delete(player.player_id);
+        this.removeLobbyGhost(player);
+      }, LOBBY_GHOST_GRACE_MS);
+      this.lobbyGhostTimers.set(player.player_id, timer);
+    });
+  }
+
+  async removeLobbyGhost(player) {
+    if (!this.isHost || !this.active || !this.room || !player) return;
+    const playerId = player.player_id;
+
+    // The player may have reconnected while the grace timer was pending.
+    const backOnline = this.onlineIds.includes(playerId) ||
+      (this.realtimeSync && this.realtimeSync.isPlayerOnline(playerId));
+    if (backOnline) return;
+
+    try {
+      await removeDisconnectedLobbyPlayer(this.room.id, playerId);
+      // Update the local list right away; the postgres DELETE event refreshes
+      // the clients (and is a harmless no-op here if it arrives first).
+      this.players = this.players.filter(p => p.player_id !== playerId);
+      this.updatePlayersList();
+      this.updateHostControls();
+      this.broadcastPlayers();
+    } catch (error) {
+      console.warn('Failed to free a disconnected lobby seat:', error);
+    }
+  }
+
+  clearLobbyGhostTimers() {
+    for (const timer of this.lobbyGhostTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.lobbyGhostTimers.clear();
   }
 
   // === Host watcher (clients only) ===
@@ -587,6 +657,7 @@ export class WaitingRoom {
       await updateRoomStatus(this.room.id, 'playing');
 
       this.active = false;
+      this.clearLobbyGhostTimers();
       this.stopHostWatcher();
       // The host cannot resume an in-progress game after a page refresh (no
       // host migration), so don't offer "Rejoin last game" on the host.
@@ -635,6 +706,7 @@ export class WaitingRoom {
     this.rejoinPending = false;
     this.stopHostWatcher();
     this.cleanupRejoinWaiters();
+    this.clearLobbyGhostTimers();
     clearTimeout(this.hostRefreshTimer);
     this.hostRefreshTimer = null;
     clearLastRoomCode();
@@ -695,6 +767,7 @@ export class WaitingRoom {
     this.active = false;
     this.stopHostWatcher();
     this.cleanupRejoinWaiters();
+    this.clearLobbyGhostTimers();
     clearTimeout(this.hostRefreshTimer);
     this.hostRefreshTimer = null;
     if (this.realtimeSync) {

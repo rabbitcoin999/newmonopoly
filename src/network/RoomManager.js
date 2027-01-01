@@ -433,6 +433,30 @@ export async function syncRoomRosterForStart(roomId, activePlayers = [], ghostPl
 }
 
 /**
+ * Free a lobby seat by deleting the row of a human player whose tab is gone.
+ * The host calls this after the grace period so the room no longer counts the
+ * ghost towards max_players ("Room is full") and the lobby slot opens up.
+ * AI rows are never touched by this helper.
+ * @param {string} roomId - Room UUID
+ * @param {string} playerId - Disconnected player's player_id
+ * @param {Object} [deps]
+ */
+export async function removeDisconnectedLobbyPlayer(roomId, playerId, deps = {}) {
+  const client = resolveClient(deps);
+
+  const { error } = await client
+    .from('room_players')
+    .delete()
+    .eq('room_id', roomId)
+    .eq('player_id', playerId)
+    .eq('is_ai', false);
+
+  if (error) {
+    throw new Error(`Failed to free disconnected player's seat: ${error.message}`);
+  }
+}
+
+/**
  * Get list of public waiting rooms
  * @returns {Promise<Object[]>}
  */
@@ -618,6 +642,7 @@ export default {
   joinRoom,
   leaveRoom,
   syncRoomRosterForStart,
+  removeDisconnectedLobbyPlayer,
   getPublicRooms,
   getRoomDetails,
   addAIPlayer,

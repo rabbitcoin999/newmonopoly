@@ -34,6 +34,42 @@ export function partitionLobbyPlayers(players) {
   return { active, ghosts };
 }
 
+/**
+ * Decide which lobby seats the host should free: human rows whose presence is
+ * gone (their tab was closed), plus which pending removals must be cancelled
+ * because the player came back. Hosts, AI seats and the local player are
+ * never candidates.
+ * @param {Object[]} players room_players rows (presence flags already merged)
+ * @param {Object} options
+ * @param {string[]} options.onlineIds currently online player IDs
+ * @param {boolean} options.presenceReady whether a presence sync has occurred
+ * @param {string|null} options.selfId local player's ID
+ * @param {string[]} options.pendingIds player IDs already waiting for removal
+ * @returns {{toRemove: Object[], toCancel: string[]}}
+ */
+export function selectLobbyGhostsToRemove(players, {
+  onlineIds = [],
+  presenceReady = false,
+  selfId = null,
+  pendingIds = []
+} = {}) {
+  const online = new Set(onlineIds);
+  const pending = new Set(pendingIds);
+  const toRemove = [];
+  const toCancel = [];
+  (players || []).forEach(player => {
+    if (!player || player.is_ai || player.is_host) return;
+    if (player.player_id === selfId) return;
+    const offline = presenceReady && !online.has(player.player_id);
+    if (offline && !pending.has(player.player_id)) {
+      toRemove.push(player);
+    } else if (!offline && pending.has(player.player_id)) {
+      toCancel.push(player.player_id);
+    }
+  });
+  return { toRemove, toCancel };
+}
+
 /** Compact player_index to 0..n-1 while preserving join order. */
 export function normalizeLobbyPlayerIndices(players) {
   return [...(players || [])]
