@@ -53,6 +53,11 @@ export class HUD {
       this.renderAllPlayers();
     });
 
+    // Board notices replayed from a multiplayer snapshot (buys, jail, GO
+    // salary, buildings, mortgages). The host toasts these from its own
+    // controller paths - this listener only fires on clients.
+    eventBus.on('game:notice', (data) => this.showMessage(data.message, 3000));
+
     // Trading moves money without player:moneyChanged events - refresh the
     // money displays when a trade's assets change hands
     eventBus.on('trade:executed', () => {

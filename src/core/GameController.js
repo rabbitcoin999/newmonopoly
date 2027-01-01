@@ -585,10 +585,14 @@ export class GameController {
     this.startTurn();
   }
 
-  // Sync 3D tokens, houses, and HUD with the loaded game state
-  syncLoadedVisuals() {
+  // Sync 3D tokens, houses, and HUD with the loaded game state.
+  // `skipPlayerIds` excludes tokens from the position teleport - used by
+  // clients whose snapshot carries new movement records: those tokens are
+  // animated instead of jumped.
+  syncLoadedVisuals(skipPlayerIds = null) {
     // Place tokens at their saved positions
     this.gameState.players.forEach(player => {
+      if (skipPlayerIds && skipPlayerIds.has(player.id)) return;
       this.tokenRenderer.setTokenPosition(player.id, player.position);
     });
     
@@ -838,7 +842,12 @@ export class GameController {
   onMoveAnimationComplete() {
     this.isAnimating = false;
     clearTimeout(this.animWatchdog);
-    
+
+    // A client mirrors the host's token walks purely as visuals: the
+    // snapshot already describes the settled turn, so there is no turn
+    // logic to continue here.
+    if (this.isMultiplayer && !this.isHost) return;
+
     const player = this.gameState.getCurrentPlayer();
     
     // Check turn phase to determine next action

@@ -1953,5 +1953,218 @@ console.log('\n--- reconnect reopens lost pending prompts ---');
   }
 }
 
+console.log('\n--- board notices reach clients via the snapshot event log ---');
+
+// Host-side actions record player-visible notices (buys, jail, GO salary,
+// buildings, mortgages) so clients can replay them as toasts.
+{
+  const hostState = newGame(['Host', 'Guest'], ['human', 'remote']);
+  const pm = hostState.propertyManager;
+  const host = hostState.players[0];
+
+  hostState.currentPlayerIndex = 0;
+  hostState.buyProperty(1);            // buy Mediterranean ($60)
+  hostState.buyProperty(3);            // buy Baltic - brown group complete
+  hostState.buyHouse(1);               // build a house
+  hostState.mortgageProperty(1);       // blocked (house) -> sell then mortgage
+  hostState.sellHouse(1);
+  hostState.mortgageProperty(1);
+  hostState.players[0].position = 39;
+  hostState.movePlayer(hostState.players[0], 3); // pass GO by roll
+  hostState.players[0].position = 39;
+  hostState.executeMoveCard(hostState.players[0], { type: 'move', destination: 5, text: 'test' });
+  hostState.payJailBail();             // not in jail -> false, no record
+  host.goToJail();
+  hostState.sendToJail(host);          // direct send
+  hostState.payJailBail();             // pay $50 bail
+
+  const events = hostState.recentEvents.map(r => r.event);
+  check('notices recorded: buy', events.includes('property:bought'));
+  check('notices recorded: house built and sold',
+    events.includes('house:built') && events.includes('house:sold'));
+  check('notices recorded: mortgage', events.includes('property:mortgaged'));
+  check('notices recorded: pass GO (roll and card)', 
+    events.filter(e => e === 'player:passedGo').length === 2);
+  check('notices recorded: jail in and out',
+    events.includes('player:sentToJail') && events.includes('player:leftJail'));
+  check('no record when bail was impossible', 
+    hostState.recentEvents.filter(r => r.event === 'player:leftJail').length === 1);
+
+  // Resolve into game:notice toasts with live player names
+  const record = (event) => hostState.recentEvents.find(r => r.event === event);
+  const bought = resolveSnapshotEvent(hostState, record('property:bought'));
+  check('buy notice resolves to text',
+    bought?.event === 'game:notice' &&
+    bought.data.message === 'Host bought Mediterranean Avenue!');
+  const go = resolveSnapshotEvent(hostState, record('player:passedGo'));
+  check('pass GO notice resolves to text',
+    go?.event === 'game:notice' && go.data.message === 'Host passed GO! Collect $200');
+  const jailIn = resolveSnapshotEvent(hostState, record('player:sentToJail'));
+  check('jail notice resolves to text',
+    jailIn?.event === 'game:notice' && jailIn.data.message === 'Host was sent to Jail!');
+  const jailOut = resolveSnapshotEvent(hostState, record('player:leftJail'));
+  check('bail notice resolves to text',
+    jailOut?.event === 'game:notice' && jailOut.data.message === 'Host paid $50 bail');
+  const built = resolveSnapshotEvent(hostState, record('house:built'));
+  check('build notice resolves to text',
+    built?.event === 'game:notice' && built.data.message === 'Host built a house on Mediterranean Avenue');
+  const mortgaged = resolveSnapshotEvent(hostState, record('property:mortgaged'));
+  check('mortgage notice resolves to text',
+    mortgaged?.event === 'game:notice' && mortgaged.data.message === 'Host mortgaged Mediterranean Avenue');
+
+  // An auction win is a bought record with the winning price
+  const auctionWin = { id: 999, event: 'property:bought', data: { player: 1, position: 5, price: 120, viaAuction: true } };
+  const winNotice = resolveSnapshotEvent(hostState, auctionWin);
+  check('auction win notice includes the price',
+    winNotice?.event === 'game:notice' &&
+    winNotice.data.message === 'Guest won Reading Railroad at auction for $120');
+
+  // Records referencing gone players resolve to null (never crash)
+  const stale = resolveSnapshotEvent(hostState, { id: 1000, event: 'property:bought', data: { player: 42, position: 1 } });
+  check('stale player reference resolves to null', stale === null);
+}
+
+console.log('\n--- clients replay dice and movement animations from snapshots ---');
+
+{
+  const hostState = newGame(['Host', 'Guest'], ['human', 'remote']);
+  const host = hostState.players[0];
+
+  // A normal roll records the dice and the movement
+  hostState.currentPlayerIndex = 0;
+  hostState.turnPhase = TURN_PHASES.PRE_ROLL;
+  host.position = 0;
+  const roll = hostState.rollDice();
+  const events = hostState.recentEvents.map(r => r.event);
+  check('roll records dice', events.includes('dice:rolled'));
+  check('roll records movement', events.includes('player:moved'));
+  const diceRecord = hostState.recentEvents.find(r => r.event === 'dice:rolled');
+  check('dice record is plain data',
+    diceRecord.data.playerId === 0 &&
+    diceRecord.data.die1 === roll.die1 && diceRecord.data.die2 === roll.die2);
+  const moveRecord = hostState.recentEvents.find(r => r.event === 'player:moved');
+  check('movement record is plain data',
+    moveRecord.data.playerId === 0 &&
+    moveRecord.data.from === 0 &&
+    moveRecord.data.to === host.position &&
+    moveRecord.data.spaces === roll.total);
+
+  // A card move records its movement too
+  host.position = 39;
+  hostState.executeMoveCard(host, { type: 'move', destination: 5, text: 'test' });
+  const cardMove = hostState.recentEvents.filter(r => r.event === 'player:moved').pop();
+  check('card move records movement',
+    cardMove.data.from === 39 && cardMove.data.to === 5 && cardMove.data.spaces === 6);
+
+  // A client replaying a snapshot with a new movement record animates it
+  const storage = makeFakeStorage({ monopoly_player_id: 'net-guest' });
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = storage;
+  try {
+    const guestState = newGame(['Host', 'Guest'], ['remote', 'human']);
+    guestState.applyLocalSeat(1);
+
+    const teleports = [];
+    const walks = [];
+    const diceRolls = [];
+    const gc = {
+      gameState: guestState,
+      propertyPanel: null,
+      propertyPopup: { popup: { classList: { contains: () => true } }, hide() {} },
+      jailModal: { show() {}, hide() {} },
+      debtModal: { isActive: false, show() {}, hide() {} },
+      auctionModal: { show() {}, hide() {} },
+      hud: {
+        renderTurnPanel() {},
+        startDiceRollAnimation() {},
+        stopDiceRollAnimation() {},
+        updateDiceDisplay(d1, d2) { diceRolls.push({ display: [d1, d2] }); }
+      },
+      tokenRenderer: {
+        setTokenPosition(playerId, position) { teleports.push({ playerId, position }); },
+        animateMove(data) { walks.push({ playerId: data.player.id, from: data.from, to: data.to, spaces: data.spaces }); }
+      },
+      diceRenderer: {
+        roll(v1, v2, cb) { diceRolls.push({ rolled: [v1, v2] }); if (cb) cb(); }
+      },
+      syncLoadedVisuals(skip) {
+        this.gameState.players.forEach(p => {
+          if (skip && skip.has(p.id)) return;
+          this.tokenRenderer.setTokenPosition(p.id, p.position);
+        });
+      },
+      syncTradeModalFromState() {}
+    };
+    const realtimeSync = { onStateUpdate: null, onGameStarted: null, onReconnect: null, requestState() {} };
+    const cc = new ClientController('room-1', realtimeSync);
+    cc.initialize(gc, [
+      { player_id: 'net-host', player_index: 0 },
+      { player_id: 'net-guest', player_index: 1 }
+    ]);
+    cc.syncInitialState(); // baseline: existing history marked seen
+
+    // The host rolls and moves: the new snapshot carries the records
+    const snapshot = hostState.toJSON();
+    const moveCount = snapshot.recentEvents.filter(r => r.event === 'player:moved').length;
+    const settleTeleports = [];
+    teleports.length = 0; walks.length = 0; diceRolls.length = 0;
+    // Track only the setteleports that syncLoadedVisuals performs (the walk
+    // itself also calls setTokenPosition to start from the origin space)
+    const realTokenRenderer = gc.tokenRenderer;
+    gc.tokenRenderer = {
+      ...realTokenRenderer,
+      setTokenPosition(playerId, position) { /* walk origins land here */ }
+    };
+    gc.syncLoadedVisuals = function(skip) {
+      this.gameState.players.forEach(p => {
+        if (skip && skip.has(p.id)) return;
+        settleTeleports.push({ playerId: p.id, position: p.position });
+      });
+    };
+    cc._loadState(snapshot);
+
+    check('moving token is not teleported over its walk',
+      !settleTeleports.some(t => t.playerId === 0));
+    check('other tokens still settle to the snapshot positions',
+      settleTeleports.some(t => t.playerId === 1));
+    check('every movement record is replayed as a walk',
+      walks.length === moveCount &&
+      walks[0].playerId === 0 && walks[0].from === moveRecord.data.from &&
+      walks[0].to === moveRecord.data.to && walks[0].spaces === moveRecord.data.spaces);
+    check('dice roll is replayed on the 3D renderer',
+      diceRolls.some(d => d.rolled && d.rolled[0] === roll.die1 && d.rolled[1] === roll.die2));
+    check('dice display settles on the result',
+      diceRolls.some(d => d.display && d.display[0] === roll.die1 && d.display[1] === roll.die2));
+    gc.tokenRenderer = realTokenRenderer;
+    gc.syncLoadedVisuals = function(skip) { // restore the counting stub
+      this.gameState.players.forEach(p => {
+        if (skip && skip.has(p.id)) return;
+        this.tokenRenderer.setTokenPosition(p.id, p.position);
+      });
+    };
+
+    // Replaying the same snapshot must not animate anything again
+    const walksBefore = walks.length;
+    const diceBefore = diceRolls.length;
+    cc._loadState(snapshot);
+    check('same snapshot does not re-animate',
+      walks.length === walksBefore && diceRolls.length === diceBefore);
+
+    // A rejoining client (fresh baseline) teleports without animations
+    const cc2 = new ClientController('room-1', realtimeSync);
+    cc2.initialize(gc, [
+      { player_id: 'net-host', player_index: 0 },
+      { player_id: 'net-guest', player_index: 1 }
+    ]);
+    teleports.length = 0; walks.length = 0; diceRolls.length = 0;
+    cc2._loadState(snapshot);
+    cc2.syncInitialState();
+    check('rejoin teleports instead of animating old history',
+      teleports.some(t => t.playerId === 0) && walks.length === 0);
+  } finally {
+    globalThis.localStorage = previousStorage;
+  }
+}
+
 console.log(failures === 0 ? '\nALL TESTS PASSED' : `\n${failures} TEST(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);
