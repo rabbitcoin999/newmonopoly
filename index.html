@@ -199,6 +199,19 @@
             <button id="save-game-btn" class="save-game-btn" title="Save Game">💾</button>
             <button id="sound-btn" class="save-game-btn" title="Sound Settings">🔊</button>
             <button id="graphics-btn" class="save-game-btn" title="Graphics Settings">⚙️</button>
+            <button id="camera-btn" class="save-game-btn" title="Camera: Free (C)">🎥</button>
+          </div>
+          <div id="camera-popover" class="graphics-popover hidden">
+            <div class="graphics-title">Camera</div>
+            <button class="graphics-option" data-camera="free" aria-pressed="false">
+              <span class="graphics-option-label">Free camera</span>
+              <span class="graphics-option-desc">Orbit the room freely</span>
+            </button>
+            <button class="graphics-option" data-camera="chase" aria-pressed="false">
+              <span class="graphics-option-label">Chase cam</span>
+              <span class="graphics-option-desc">Follow the moving token</span>
+            </button>
+            <div id="camera-hint" class="graphics-hint">Press C to toggle</div>
           </div>
           <div id="graphics-popover" class="graphics-popover hidden">
             <div class="graphics-title">Graphics Quality</div>

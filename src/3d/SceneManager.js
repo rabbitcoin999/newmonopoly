@@ -8,6 +8,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import eventBus from '../utils/EventBus.js';
 import { getQuality } from './GraphicsQuality.js';
+import { ChaseCam, CAMERA_MODES } from './ChaseCam.js';
 
 const DEFAULT_CAMERA = { x: 0, y: 11, z: 7.8 };
 
@@ -68,6 +69,10 @@ export class SceneManager {
     this.controls.maxPolarAngle = Math.PI / 2.1; // Prevent going below table
     this.controls.minPolarAngle = 0.15;
     this.controls.target.set(0, 0.15, 0.2);
+
+    // Chase camera (follows the current player's token). Free orbit remains
+    // the default; the mode is toggled from the HUD or with the C key.
+    this.chaseCam = new ChaseCam(this.camera, this.controls);
 
     // Setup lighting
     this.setupLighting();
@@ -197,8 +202,13 @@ export class SceneManager {
 
     const delta = this.clock.getDelta();
 
-    // Update controls
-    this.controls.update();
+    // Update the camera: the chase cam drives it in chase mode, OrbitControls
+    // own it in free mode
+    if (this.chaseCam && this.chaseCam.mode === CAMERA_MODES.CHASE) {
+      this.chaseCam.update(delta);
+    } else {
+      this.controls.update();
+    }
 
     // Emit update event for animations (continue even if the WebGL
     // context is lost, so game logic and animations keep progressing)
@@ -264,9 +274,29 @@ export class SceneManager {
 
   // Reset camera to default view
   resetCamera() {
+    this.setCameraMode(CAMERA_MODES.FREE);
     this.camera.position.set(DEFAULT_CAMERA.x, DEFAULT_CAMERA.y, DEFAULT_CAMERA.z);
     this.controls.target.set(0, 0.15, 0.2);
     this.controls.update();
+  }
+
+  // === Camera mode (free orbit vs chase cam) ===
+
+  /** Register the callback returning the token mesh to follow (or null). */
+  setChaseTargetProvider(provider) {
+    this.chaseCam?.setTargetProvider(provider);
+  }
+
+  getCameraMode() {
+    return this.chaseCam ? this.chaseCam.mode : CAMERA_MODES.FREE;
+  }
+
+  setCameraMode(mode) {
+    return this.chaseCam ? this.chaseCam.setMode(mode) : mode;
+  }
+
+  toggleCameraMode() {
+    return this.chaseCam ? this.chaseCam.toggleMode() : CAMERA_MODES.FREE;
   }
 
   // Cleanup
@@ -279,6 +309,11 @@ export class SceneManager {
     if (this.unsubscribeQuality) {
       this.unsubscribeQuality();
       this.unsubscribeQuality = null;
+    }
+
+    if (this.chaseCam) {
+      this.chaseCam.dispose();
+      this.chaseCam = null;
     }
 
     if (this.controls) this.controls.dispose();

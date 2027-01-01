@@ -1,21 +1,37 @@
-// 3D Dice Renderer with animation
+// 3D Dice Renderer - toss, tumble, bounce and settle with the rolled face up
 
 import * as THREE from 'three';
 import eventBus from '../utils/EventBus.js';
 import { BOARD_TOP_Y } from './boardLayout.js';
+import { faceUpRotation } from './diceMath.js';
+
+const DIE_SIZE = 0.3;
+const BOUNCE_DURATION = 0.16;  // seconds per landing bounce
+const BOUNCE_HEIGHT = 0.16;
+const SETTLE_SPEED = 12;       // quaternion slerp rate while settling
+const MAX_ROLL_TIME = 1.5;     // hard completion guard (seconds)
+
+function randomUnitVector() {
+  const v = new THREE.Vector3(
+    Math.random() * 2 - 1,
+    Math.random() * 2 - 1,
+    Math.random() * 2 - 1
+  );
+  if (v.lengthSq() < 1e-6) v.set(0, 1, 0);
+  return v.normalize();
+}
 
 export class DiceRenderer {
   constructor(scene) {
     this.scene = scene;
     this.dice = [];
     this.isRolling = false;
-    this.rollDuration = 1.5; // seconds
-    this.rollProgress = 0;
+    this.rollTime = 0;
     this.targetValues = [1, 1];
     this.onRollComplete = null;
     // Resting height so the die's bottom sits on the printed board surface
     this.restY = BOARD_TOP_Y + 0.15;
-    
+
     this.createDice();
   }
 
@@ -23,64 +39,61 @@ export class DiceRenderer {
     // Create two dice
     for (let i = 0; i < 2; i++) {
       const die = this.createDie();
-      die.position.set(i * 0.8 - 0.4, this.restY, 2); // Position in front of board center
+      die.position.copy(this.baseRestPosition(i));
       die.name = `die-${i}`;
       this.dice.push(die);
       this.scene.add(die);
     }
   }
 
+  baseRestPosition(index) {
+    // Side by side in front of the board center
+    return new THREE.Vector3(index * 0.8 - 0.4, this.restY, 2);
+  }
+
   createDie() {
-    const size = 0.3;
-    
     // Create die geometry
-    const geometry = new THREE.BoxGeometry(size, size, size);
-    
+    const geometry = new THREE.BoxGeometry(DIE_SIZE, DIE_SIZE, DIE_SIZE);
+
     // Create materials for each face with pips
     const materials = [];
-    const faceValues = [1, 6, 2, 5, 3, 4]; // Standard die arrangement
-    
+    const faceValues = [3, 4, 1, 6, 2, 5]; // +X, -X, +Y, -Y, +Z, -Z (1 up at rest)
+
     for (let i = 0; i < 6; i++) {
       const canvas = document.createElement('canvas');
       canvas.width = 128;
       canvas.height = 128;
       const ctx = canvas.getContext('2d');
-      
+
       // White background
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, 128, 128);
-      
+
       // Draw pips
       ctx.fillStyle = '#1a1a1a';
       this.drawPips(ctx, faceValues[i]);
-      
+
       const texture = new THREE.CanvasTexture(canvas);
       texture.needsUpdate = true;
-      
+
       materials.push(new THREE.MeshStandardMaterial({
         map: texture,
         roughness: 0.4,
         metalness: 0.1
       }));
     }
-    
+
     const die = new THREE.Mesh(geometry, materials);
     die.castShadow = true;
     die.receiveShadow = true;
-    
-    // Round edges slightly with scale trick
-    die.userData = {
-      velocity: new THREE.Vector3(),
-      angularVelocity: new THREE.Euler()
-    };
-    
+
     return die;
   }
 
   drawPips(ctx, value) {
     const pipRadius = 12;
     const positions = this.getPipPositions(value);
-    
+
     positions.forEach(pos => {
       ctx.beginPath();
       ctx.arc(pos.x, pos.y, pipRadius, 0, Math.PI * 2);
@@ -91,7 +104,7 @@ export class DiceRenderer {
   getPipPositions(value) {
     const c = 64; // center
     const o = 30; // offset from center
-    
+
     const patterns = {
       1: [{ x: c, y: c }],
       2: [{ x: c - o, y: c - o }, { x: c + o, y: c + o }],
@@ -100,90 +113,145 @@ export class DiceRenderer {
       5: [{ x: c - o, y: c - o }, { x: c + o, y: c - o }, { x: c, y: c }, { x: c - o, y: c + o }, { x: c + o, y: c + o }],
       6: [{ x: c - o, y: c - o }, { x: c + o, y: c - o }, { x: c - o, y: c }, { x: c + o, y: c }, { x: c - o, y: c + o }, { x: c + o, y: c + o }]
     };
-    
+
     return patterns[value] || [];
   }
 
-  // Start rolling animation
+  // Start the toss animation
   roll(value1, value2, callback) {
     this.targetValues = [value1, value2];
     this.isRolling = true;
-    this.rollProgress = 0;
+    this.rollTime = 0;
     this.onRollComplete = callback;
-    
-    // Set initial random velocities
-    this.dice.forEach(die => {
-      die.userData.angularVelocity.set(
-        (Math.random() - 0.5) * 20,
-        (Math.random() - 0.5) * 20,
-        (Math.random() - 0.5) * 20
+
+    this.dice.forEach((die, index) => {
+      const rest = this.baseRestPosition(index);
+
+      // Each throw arrives from a random direction and height
+      const angle = Math.random() * Math.PI * 2;
+      const reach = 0.9 + Math.random() * 0.5;
+      const start = new THREE.Vector3(
+        rest.x + Math.cos(angle) * reach,
+        this.restY + 1.8 + Math.random() * 0.7,
+        rest.z + Math.sin(angle) * reach
       );
+
+      // Final orientation: rolled face up, plus a random yaw so the same
+      // value does not always land in the same orientation
+      const faceRot = faceUpRotation(this.targetValues[index]);
+      const finalQuat = new THREE.Quaternion()
+        .setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * Math.PI * 2)
+        .multiply(new THREE.Quaternion().setFromAxisAngle(
+          new THREE.Vector3(faceRot.axis[0], faceRot.axis[1], faceRot.axis[2]),
+          faceRot.angle
+        ));
+
+      die.userData.animation = {
+        phase: 'fly',
+        t: 0,
+        flyDuration: 0.5 + Math.random() * 0.12,
+        start,
+        rest,
+        spinAxis: randomUnitVector(),
+        spinSpeed: 16 + Math.random() * 10,
+        finalQuat,
+        bounced: false
+      };
+
+      die.position.copy(start);
+      die.quaternion.setFromAxisAngle(randomUnitVector(), Math.random() * Math.PI);
     });
-    
+
     eventBus.emit('dice:animationStarted');
   }
 
-  // Update dice animation
+  // Tumble the die around its random spin axis
+  spin(die, anim, delta, scale = 1) {
+    const step = new THREE.Quaternion().setFromAxisAngle(
+      anim.spinAxis, anim.spinSpeed * scale * delta
+    );
+    die.quaternion.multiply(step);
+  }
+
+  // Update the toss animation
   update(delta) {
     if (!this.isRolling) return;
-    
-    this.rollProgress += delta / this.rollDuration;
-    
-    if (this.rollProgress >= 1) {
-      // Animation complete - snap to final values
+
+    this.rollTime += delta;
+    let allSettled = true;
+
+    this.dice.forEach(die => {
+      const anim = die.userData.animation;
+      if (!anim || anim.phase === 'done') return;
+      allSettled = false;
+      anim.t += delta;
+
+      if (anim.phase === 'fly') {
+        // Gravity-like fall onto the resting spot
+        const p = Math.min(anim.t / anim.flyDuration, 1);
+        die.position.x = anim.start.x + (anim.rest.x - anim.start.x) * p;
+        die.position.z = anim.start.z + (anim.rest.z - anim.start.z) * p;
+        die.position.y = anim.rest.y + (anim.start.y - anim.rest.y) * (1 - p * p);
+        this.spin(die, anim, delta);
+
+        if (p >= 1) {
+          die.position.copy(anim.rest);
+          if (!anim.bounced) {
+            anim.bounced = true;
+            anim.phase = 'bounce';
+            anim.t = 0;
+          } else {
+            anim.phase = 'settle';
+            anim.t = 0;
+          }
+        }
+      } else if (anim.phase === 'bounce') {
+        // One small landing hop with the tumble winding down
+        const p = Math.min(anim.t / BOUNCE_DURATION, 1);
+        die.position.y = anim.rest.y + Math.sin(p * Math.PI) * BOUNCE_HEIGHT;
+        this.spin(die, anim, delta, 0.35);
+        if (p >= 1) {
+          die.position.y = anim.rest.y;
+          anim.phase = 'settle';
+          anim.t = 0;
+        }
+      } else if (anim.phase === 'settle') {
+        // Roll the last wobble out and ease into the exact face-up pose
+        die.quaternion.slerp(anim.finalQuat, 1 - Math.exp(-SETTLE_SPEED * delta));
+        if (die.quaternion.angleTo(anim.finalQuat) < 0.01) {
+          die.quaternion.copy(anim.finalQuat);
+          die.position.copy(anim.rest);
+          anim.phase = 'done';
+        }
+      }
+    });
+
+    if (allSettled || this.rollTime >= MAX_ROLL_TIME) {
       this.isRolling = false;
-      this.snapToValues();
-      
+      this.snapToValues(); // exact final pose (also the watchdog path)
+
       if (this.onRollComplete) {
         this.onRollComplete();
         this.onRollComplete = null;
       }
-      
+
       eventBus.emit('dice:animationComplete');
-      return;
     }
-    
-    // Animate dice
-    const easeOut = 1 - Math.pow(1 - this.rollProgress, 3);
-    const spinMultiplier = 1 - easeOut;
-    
-    this.dice.forEach((die, index) => {
-      // Spinning
-      die.rotation.x += die.userData.angularVelocity.x * delta * spinMultiplier;
-      die.rotation.y += die.userData.angularVelocity.y * delta * spinMultiplier;
-      die.rotation.z += die.userData.angularVelocity.z * delta * spinMultiplier;
-      
-      // Bouncing
-      const bounce = Math.sin(this.rollProgress * Math.PI * 3) * (1 - easeOut);
-      die.position.y = this.restY + bounce * 0.5;
-      
-      // Slight horizontal movement
-      const wobble = Math.sin(this.rollProgress * Math.PI * 5) * (1 - easeOut) * 0.1;
-      die.position.x = (index * 0.8 - 0.4) + wobble;
-    });
   }
 
-  // Snap dice to show target values
+  // Snap dice to show the rolled values (correct face up)
   snapToValues() {
-    // Rotation angles to show each face
-    const rotations = {
-      1: { x: 0, z: 0 },           // 1 is on +Y face by default
-      2: { x: -Math.PI / 2, z: 0 }, // Rotate to show 2
-      3: { x: 0, z: -Math.PI / 2 }, // Rotate to show 3
-      4: { x: 0, z: Math.PI / 2 },  // Rotate to show 4
-      5: { x: Math.PI / 2, z: 0 },  // Rotate to show 5
-      6: { x: Math.PI, z: 0 }       // Rotate to show 6
-    };
-    
     this.dice.forEach((die, index) => {
-      const value = this.targetValues[index];
-      const rot = rotations[value];
-      
-      die.rotation.x = rot.x;
-      die.rotation.y = 0;
-      die.rotation.z = rot.z;
-      die.position.y = this.restY;
-      die.position.x = index * 0.8 - 0.4;
+      const anim = die.userData.animation;
+      const rest = anim?.rest || this.baseRestPosition(index);
+      const faceRot = faceUpRotation(this.targetValues[index]);
+
+      die.position.copy(rest);
+      die.quaternion.setFromAxisAngle(
+        new THREE.Vector3(faceRot.axis[0], faceRot.axis[1], faceRot.axis[2]),
+        faceRot.angle
+      );
+      die.userData.animation = null;
     });
   }
 

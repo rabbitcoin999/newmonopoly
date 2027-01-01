@@ -23,6 +23,7 @@ import { DebtModal } from '../ui/DebtModal.js';
 import { SaveModal } from '../ui/SaveModal.js';
 import { SoundSettings } from '../ui/SoundSettings.js';
 import { GraphicsSettings } from '../ui/GraphicsSettings.js';
+import { CameraSettings } from '../ui/CameraSettings.js';
 import { audioManager } from '../audio/AudioManager.js';
 import { AIPlayer } from '../ai/AIPlayer.js';
 import { TURN_PHASES, PLAYER_TYPES, GAME_PHASES, DISCONNECT_GRACE_PERIOD } from '../utils/Constants.js';
@@ -183,6 +184,14 @@ export class GameController {
       this.boardRenderer,
       () => this.gameState
     );
+
+    // The chase cam follows the current player's token (free cam stays
+    // available via the HUD popover or the C key)
+    this.sceneManager.setChaseTargetProvider(() => {
+      const player = this.gameState?.getCurrentPlayer?.();
+      if (!player || player.isBankrupt) return null;
+      return this.tokenRenderer?.tokens.get(player.id) || null;
+    });
     
     // Show game screen
     document.getElementById('game-screen').classList.add('active');
@@ -208,6 +217,7 @@ export class GameController {
     this.debtModal = new DebtModal(() => this.gameState);
     this.soundSettings = new SoundSettings();
     this.graphicsSettings = new GraphicsSettings();
+    this.cameraSettings = new CameraSettings();
   }
 
   // Create tokens, AI controllers, and managers for the current game state
