@@ -8,7 +8,7 @@ import EventBus from '../utils/EventBus.js';
  * - Tracking player online/offline status
  * - Managing disconnect grace periods
  * - Triggering AI takeover for disconnected players
- * - Host migration when host disconnects
+ * (There is no host migration: clients return to the menu when the host goes.)
  */
 export class PresenceManager {
   constructor(roomId, realtimeSync) {
@@ -82,6 +82,9 @@ export class PresenceManager {
     
     console.log(`Player ${playerId} disconnected, starting grace period`);
     
+    if (status.graceTimer) {
+      clearTimeout(status.graceTimer);
+    }
     status.status = CONNECTION_STATUS.DISCONNECTED;
     status.disconnectedAt = Date.now();
     
@@ -96,10 +99,8 @@ export class PresenceManager {
     // Emit event
     EventBus.emit('multiplayer:playerDisconnected', { playerId });
     
-    // Check if host disconnected
-    if (playerId === this.hostPlayerId) {
-      this._scheduleHostMigration();
-    }
+    // No host migration by design: if the host leaves, clients notice the
+    // missing host presence (HostWatcher) and return to the main menu.
   }
 
   /**
@@ -162,76 +163,6 @@ export class PresenceManager {
     
     // Emit event
     EventBus.emit('multiplayer:aiTakeover', { playerId });
-  }
-
-  /**
-   * Schedule host migration if host disconnects
-   */
-  _scheduleHostMigration() {
-    // Give host a bit more time to reconnect
-    setTimeout(async () => {
-      const hostStatus = this.playerStatuses.get(this.hostPlayerId);
-      if (hostStatus && hostStatus.status !== CONNECTION_STATUS.CONNECTED) {
-        await this._migrateHost();
-      }
-    }, DISCONNECT_GRACE_PERIOD + 5000); // 5 extra seconds for host
-  }
-
-  /**
-   * Migrate host to next connected player
-   */
-  async _migrateHost() {
-    // Find next connected human player
-    let newHost = null;
-    this.playerStatuses.forEach((status, playerId) => {
-      if (!newHost && 
-          status.status === CONNECTION_STATUS.CONNECTED && 
-          !status.playerInfo.is_ai &&
-          playerId !== this.hostPlayerId) {
-        newHost = { playerId, playerInfo: status.playerInfo };
-      }
-    });
-    
-    if (!newHost) {
-      console.log('No connected players to migrate host to');
-      EventBus.emit('multiplayer:noHost');
-      return;
-    }
-    
-    console.log(`Migrating host to ${newHost.playerId}`);
-    
-    // Update database
-    await supabase
-      .from('rooms')
-      .update({ host_id: newHost.playerId })
-      .eq('id', this.roomId);
-    
-    await supabase
-      .from('room_players')
-      .update({ is_host: false })
-      .eq('room_id', this.roomId)
-      .eq('player_id', this.hostPlayerId);
-    
-    await supabase
-      .from('room_players')
-      .update({ is_host: true })
-      .eq('room_id', this.roomId)
-      .eq('player_id', newHost.playerId);
-    
-    // Broadcast host change
-    this.realtimeSync.broadcastHostChange(newHost.playerId);
-    
-    this.hostPlayerId = newHost.playerId;
-    
-    // Check if we're the new host
-    if (newHost.playerId === this.playerId) {
-      this.isHost = true;
-      if (this.onHostMigration) {
-        this.onHostMigration(true); // We became host
-      }
-    }
-    
-    EventBus.emit('multiplayer:hostMigrated', { newHostId: newHost.playerId });
   }
 
   /**

@@ -243,6 +243,8 @@ export class AuctionModal {
   }
 
   handleAITurn(player) {
+    // A seat may have been handed back to its human while the AI timer ran
+    if (!player?.isAI()) return;
     // Simple AI auction logic
     const space = BOARD_SPACES[this.currentPosition];
     const maxWillingToPay = this.getAIMaxBid(player, space);

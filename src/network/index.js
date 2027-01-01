@@ -11,6 +11,7 @@ export {
   createRoom, 
   joinRoom, 
   leaveRoom, 
+  syncRoomRosterForStart,
   getPublicRooms, 
   getRoomDetails,
   addAIPlayer,

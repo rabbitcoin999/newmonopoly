@@ -1,6 +1,7 @@
 // Realtime Synchronization - Supabase Realtime channels for game sync
 import { supabase, getPlayerId } from './SupabaseClient.js';
 import EventBus from '../utils/EventBus.js';
+import { isPresenceOnline, getOnlinePresenceIds } from './multiplayerState.js';
 
 /**
  * RealtimeSync manages the Supabase Realtime channel for a game room.
@@ -24,6 +25,7 @@ export class RealtimeSync {
     this.onPlayerLeft = null;
     this.onGameStarted = null;
     this.onHostChanged = null;
+    this.onStateRequest = null;
   }
 
   /**
@@ -50,15 +52,17 @@ export class RealtimeSync {
 
     this.channel.on('presence', { event: 'join' }, ({ key, newPresences }) => {
       console.log('Player joined presence:', key, newPresences);
+      EventBus.emit('multiplayer:presenceJoin', { playerId: key, presence: newPresences?.[0] || null });
       if (this.onPlayerJoined) {
-        this.onPlayerJoined(key, newPresences[0]);
+        this.onPlayerJoined(key, newPresences?.[0]);
       }
     });
 
     this.channel.on('presence', { event: 'leave' }, ({ key, leftPresences }) => {
       console.log('Player left presence:', key, leftPresences);
+      EventBus.emit('multiplayer:presenceLeave', { playerId: key, presence: leftPresences?.[0] || null });
       if (this.onPlayerLeft) {
-        this.onPlayerLeft(key, leftPresences[0]);
+        this.onPlayerLeft(key, leftPresences?.[0]);
       }
     });
 
@@ -75,6 +79,15 @@ export class RealtimeSync {
     this.channel.on('broadcast', { event: 'state_update' }, ({ payload }) => {
       if (!this.isHost && this.onStateUpdate) {
         this.onStateUpdate(payload);
+      }
+    });
+
+    // A reconnecting client asks the host for a fresh snapshot (the DB copy
+    // is throttled and can be several seconds stale, so realtime is the
+    // source of truth).
+    this.channel.on('broadcast', { event: 'state_request' }, ({ payload }) => {
+      if (this.isHost && this.onStateRequest) {
+        this.onStateRequest(payload || {});
       }
     });
 
@@ -115,7 +128,7 @@ export class RealtimeSync {
    * Handle presence sync - update player online status
    */
   _handlePresenceSync() {
-    const onlinePlayers = Object.keys(this.presenceState);
+    const onlinePlayers = getOnlinePresenceIds(this.presenceState);
     if (this.onPresenceChange) {
       this.onPresenceChange(this.presenceState, onlinePlayers);
     }
@@ -163,10 +176,26 @@ export class RealtimeSync {
   }
 
   /**
+   * Ask the host to broadcast the current authoritative snapshot (client only)
+   */
+  requestState() {
+    if (!this.channel || this.isHost) return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'state_request',
+      payload: {
+        playerId: this.playerId,
+        timestamp: Date.now()
+      }
+    });
+  }
+
+  /**
    * Broadcast game started event (host only)
    * @param {Object} initialState - Initial game state
+   * @param {Object[]} [players] - Active roster sent into the game
    */
-  broadcastGameStarted(initialState) {
+  broadcastGameStarted(initialState, players = null) {
     if (!this.channel || !this.isHost) return;
     
     this.channel.send({
@@ -174,6 +203,7 @@ export class RealtimeSync {
       event: 'game_started',
       payload: {
         state: initialState,
+        players,
         timestamp: Date.now()
       }
     });
@@ -219,7 +249,7 @@ export class RealtimeSync {
    * @returns {boolean}
    */
   isPlayerOnline(playerId) {
-    return playerId in this.presenceState;
+    return isPresenceOnline(this.presenceState, playerId);
   }
 
   /**
@@ -227,7 +257,7 @@ export class RealtimeSync {
    * @returns {string[]}
    */
   getOnlinePlayers() {
-    return Object.keys(this.presenceState);
+    return getOnlinePresenceIds(this.presenceState);
   }
 
   /**

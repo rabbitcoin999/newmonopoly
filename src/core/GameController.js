@@ -25,9 +25,13 @@ import { SoundSettings } from '../ui/SoundSettings.js';
 import { GraphicsSettings } from '../ui/GraphicsSettings.js';
 import { audioManager } from '../audio/AudioManager.js';
 import { AIPlayer } from '../ai/AIPlayer.js';
-import { TURN_PHASES, PLAYER_TYPES, GAME_PHASES } from '../utils/Constants.js';
+import { TURN_PHASES, PLAYER_TYPES, GAME_PHASES, DISCONNECT_GRACE_PERIOD } from '../utils/Constants.js';
 import eventBus from '../utils/EventBus.js';
 import { delay } from '../utils/Helpers.js';
+import { HostWatcher } from '../network/HostWatcher.js';
+import { showHostDisconnectedAndExit } from '../network/hostDisconnect.js';
+import { clearLastRoomCode } from '../network/LastRoom.js';
+import { shouldProcessCardAcknowledgment } from '../network/multiplayerState.js';
 
 export class GameController {
   constructor() {
@@ -67,6 +71,11 @@ export class GameController {
     this.takenOverSeats = new Set(); // seats an AI took over after a disconnect
     this.pendingEndTurn = false;
     this.winScreenShown = false;
+
+    // Client-side watch for the host disappearing (no host migration)
+    this.hostWatcher = null;
+    this._hostPresenceUnsub = null;
+    this.hostDisconnectHandled = false;
     
     this.init();
   }
@@ -251,6 +260,10 @@ export class GameController {
     this.isHost = isHost;
     this.realtimeSync = realtimeSync;
     this.roomId = room.id;
+    this._stopHostWatcher();
+    this.hostDisconnectHandled = false;
+    this.winScreenShown = false;
+    this.takenOverSeats?.clear();
 
     // Only the host runs AI logic. On a client the auction dialog must not
     // run its AI timers (it only mirrors the host's auction).
@@ -354,9 +367,54 @@ export class GameController {
         player: this.gameState.getCurrentPlayer(), 
         turnNumber: this.gameState.turnNumber 
       });
+
+      // Re-sync pending prompts / HUD after the initial snapshot (a rejoin can
+      // land mid-turn with a buy/debt/auction/jail decision waiting).
+      this.clientController.syncInitialState();
+
+      // Ask the host for a fresh snapshot in case an update was broadcast
+      // while this client was still building the game screen (e.g. seat
+      // restoration right after rejoining).
+      if (typeof realtimeSync.requestState === 'function') {
+        realtimeSync.requestState();
+      }
+
+      // Clients watch the host's presence; if the host disappears for the
+      // grace period show "Host disconnected" and return to the main menu.
+      const hostId = room.host_id || players.find(p => p.is_host)?.player_id || null;
+      const localNetworkId = getPlayerId();
+      if (hostId && hostId !== localNetworkId) {
+        this.hostWatcher = new HostWatcher({
+          hostId,
+          gracePeriod: DISCONNECT_GRACE_PERIOD,
+          onHostLost: () => this.handleHostLost()
+        });
+        this._hostPresenceUnsub = eventBus.on('multiplayer:presenceSync', ({ presenceState }) => {
+          this.hostWatcher?.update(presenceState || {});
+        });
+        this.hostWatcher.start(realtimeSync.presenceState || null);
+      }
     }
     
     console.log(`Multiplayer game started as ${isHost ? 'HOST' : 'CLIENT'}`);
+  }
+
+  _stopHostWatcher() {
+    if (this.hostWatcher) {
+      this.hostWatcher.stop();
+      this.hostWatcher = null;
+    }
+    if (this._hostPresenceUnsub) {
+      this._hostPresenceUnsub();
+      this._hostPresenceUnsub = null;
+    }
+  }
+
+  handleHostLost() {
+    if (this.isHost || this.hostDisconnectHandled) return;
+    this.hostDisconnectHandled = true;
+    this._stopHostWatcher();
+    showHostDisconnectedAndExit();
   }
 
   /**
@@ -456,6 +514,22 @@ export class GameController {
       : PLAYER_TYPES.REMOTE;
     this.aiPlayers.delete(player.id);
     this.hud?.renderAllPlayers?.();
+
+    // If an auction was waiting on the AI that just got replaced, refresh the
+    // host's auction dialog so it shows the returning human instead of an AI
+    // timer (and so stale AI timers are cleared).
+    const auction = gs.auction;
+    if (auction?.isActive) {
+      const bidder = auction.getNextBidder();
+      if (bidder && bidder.id === playerIndex) {
+        eventBus.emit('auction:turn', {
+          player: bidder,
+          currentBid: auction.currentBid,
+          position: auction.propertyPosition
+        });
+      }
+    }
+
     this.broadcastStateIfHost();
   }
 
@@ -925,6 +999,14 @@ export class GameController {
   }
 
   onCardAcknowledged() {
+    // Clients only mirror the host's card popup: closing it must never mutate
+    // local state or advance the turn (the host is authoritative).
+    if (!shouldProcessCardAcknowledgment({
+      isMultiplayer: this.isMultiplayer,
+      isHost: this.isHost
+    })) {
+      return;
+    }
     // Card popup closed, continue turn
     this.checkTurnComplete();
   }
@@ -1372,6 +1454,7 @@ export class GameController {
   showWinScreen(winner) {
     if (this.winScreenShown) return;
     this.winScreenShown = true;
+    if (this.isMultiplayer) clearLastRoomCode();
     const winScreen = document.createElement('div');
     winScreen.className = 'win-screen';
     winScreen.innerHTML = `
@@ -1386,6 +1469,7 @@ export class GameController {
 
   // Cleanup
   dispose() {
+    this._stopHostWatcher();
     if (this.propertyRenderer) this.propertyRenderer.dispose();
     if (this.tokenRenderer) this.tokenRenderer.dispose();
     if (this.diceRenderer) this.diceRenderer.dispose();

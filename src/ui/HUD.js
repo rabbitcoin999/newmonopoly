@@ -229,8 +229,11 @@ export class HUD {
    * rebuilt from state (a network game, a load, a reconnect).
    * @param {Player} player the player whose turn it is
    * @param {string} [turnPhase] POST_ROLL shows "End Turn" instead of "Roll Dice"
+   * @param {Object} [options]
+   * @param {'buy'|'auction'|'debt'|'jail'|null} [options.pendingDecision]
+   *   a prompt is still waiting for this human's answer: keep both buttons disabled
    */
-  renderTurnPanel(player, turnPhase = null) {
+  renderTurnPanel(player, turnPhase = null, options = {}) {
     if (!player) return;
     this.currentPlayer = player;
 
@@ -238,6 +241,8 @@ export class HUD {
       this.showAITurn(player);
     } else if (!player.isHuman()) {
       this.showWaitingTurn(player);
+    } else if (options.pendingDecision) {
+      this.showActionPanel('Your Turn', this.getDisabledButtons(), { force: true });
     } else if (turnPhase === TURN_PHASES.POST_ROLL) {
       this.enableEndTurn();
     } else {
