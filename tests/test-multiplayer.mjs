@@ -35,6 +35,7 @@ import {
   removeDisconnectedLobbyPlayer
 } from '../src/network/RoomManager.js';
 import { ClientController } from '../src/network/ClientController.js';
+import { WaitingRoom } from '../src/ui/WaitingRoom.js';
 import EventBus from '../src/utils/EventBus.js';
 
 let failures = 0;
@@ -773,6 +774,286 @@ console.log('\n--- lobby seat freeing ---');
   check('joinRoom: freed seat lets a new player join', result.isRejoin === false);
   check('joinRoom: new player fills the room to max',
     client.db.room_players.length === 2);
+}
+
+console.log('\n--- WaitingRoom: seat restore + game_started guard ---');
+
+// Minimal DOM stubs so WaitingRoom can be instantiated headlessly.
+function createFakeDom() {
+  const ops = [];
+  const elements = new Map();
+  const makeEl = (id) => {
+    const el = {
+      id,
+      textContent: '',
+      innerHTML: '',
+      disabled: false,
+      classList: {
+        add(cls) { ops.push([id, 'add', cls]); },
+        remove(cls) { ops.push([id, 'remove', cls]); },
+        toggle() { return true; },
+        contains() { return false; }
+      },
+      addEventListener() {},
+      querySelectorAll() { return []; },
+      querySelector() { return null; }
+    };
+    elements.set(id, el);
+    return el;
+  };
+  [
+    'waiting-room-screen', 'display-room-code', 'room-status', 'waiting-players-list',
+    'host-controls', 'ai-difficulty', 'add-ai-btn', 'start-multiplayer-game-btn',
+    'leave-room-btn', 'copy-code-btn', 'setup-screen'
+  ].forEach(makeEl);
+  return { ops, doc: { getElementById: (id) => elements.get(id) || null } };
+}
+
+function createWaitingRoom() {
+  const fakeDom = createFakeDom();
+  const previousDoc = globalThis.document;
+  const previousAlert = globalThis.alert;
+  const previousStorage = globalThis.localStorage;
+  const alerts = [];
+  globalThis.document = fakeDom.doc;
+  globalThis.alert = (msg) => alerts.push(String(msg));
+  globalThis.localStorage = makeFakeStorage({
+    monopoly_player_id: 'p2',
+    monopoly_player_name: 'Guest',
+    monopoly_preferred_token: 'dog'
+  });
+  const wr = new WaitingRoom();
+  return {
+    wr,
+    ops: fakeDom.ops,
+    alerts,
+    cleanup() {
+      wr.active = false;
+      wr.room = null;
+      globalThis.document = previousDoc;
+      globalThis.alert = previousAlert;
+      globalThis.localStorage = previousStorage;
+    }
+  };
+}
+
+const LOBBY_HOST_ROW = {
+  id: 'row-1', room_id: ROOM_ID, player_id: 'p1', player_name: 'Host',
+  token: 'car', player_index: 0, is_host: true, is_ai: false, is_connected: true
+};
+const LOBBY_GUEST_OLD_ROW = {
+  id: 'row-2', room_id: ROOM_ID, player_id: 'p2', player_name: 'Guest',
+  token: 'dog', player_index: 1, is_host: false, is_ai: false, is_connected: false
+};
+const LOBBY_GUEST_NEW_ROW = { ...LOBBY_GUEST_OLD_ROW, id: 'row-5', is_connected: true };
+
+const flushAsync = () => new Promise(resolve => setImmediate(resolve));
+
+// Case 1: our own row is deleted while the room is still waiting ->
+// automatic rejoin with the same name/token, then back into the lobby.
+{
+  const { wr, alerts, cleanup } = createWaitingRoom();
+  try {
+    wr.active = true;
+    wr.isHost = false;
+    wr.room = { id: ROOM_ID, code: 'ABC123', host_id: 'p1', status: 'waiting', max_players: 4 };
+    wr.players = [LOBBY_HOST_ROW];
+    wr.myLastSeat = { player_name: 'Guest', token: 'dog' };
+
+    const joinCalls = [];
+    wr.joinRoomFn = async (code, opts) => {
+      joinCalls.push({ code, opts });
+      return {
+        room: wr.room,
+        player: LOBBY_GUEST_NEW_ROW,
+        players: [LOBBY_HOST_ROW, LOBBY_GUEST_NEW_ROW],
+        isRejoin: false
+      };
+    };
+    const enterCalls = [];
+    wr.enterRoom = async (data) => { enterCalls.push(data); };
+
+    await wr.handlePlayerDbChange({ eventType: 'DELETE', old: LOBBY_GUEST_OLD_ROW, new: null });
+    await flushAsync();
+
+    check('seat restore: own row DELETE triggers auto-rejoin',
+      joinCalls.length === 1 && joinCalls[0].code === 'ABC123');
+    check('seat restore: rejoins with the same name and token',
+      joinCalls[0].opts.playerName === 'Guest' && joinCalls[0].opts.token === 'dog');
+    check('seat restore: lobby re-entered with the fresh seat',
+      enterCalls.length === 1 && enterCalls[0].player.player_id === 'p2' &&
+      enterCalls[0].isHost === false && enterCalls[0].players.length === 2 &&
+      enterCalls[0].isRejoin === false);
+    check('seat restore: no alert on success', alerts.length === 0);
+    check('seat restore: guard cleared after success', wr.seatRestorePending === false);
+  } finally {
+    cleanup();
+  }
+}
+
+// Case 1b: the room filled up meanwhile -> "Room is full" + main menu.
+{
+  const { wr, ops, alerts, cleanup } = createWaitingRoom();
+  try {
+    setLastRoomCode('ABC123');
+    wr.active = true;
+    wr.isHost = false;
+    wr.room = { id: ROOM_ID, code: 'ABC123', host_id: 'p1', status: 'waiting', max_players: 4 };
+    wr.players = [LOBBY_HOST_ROW, LOBBY_GUEST_OLD_ROW];
+    let joinCalls = 0;
+    wr.joinRoomFn = async () => { joinCalls++; throw new Error('Room is full'); };
+
+    await wr.handlePlayerDbChange({ eventType: 'DELETE', old: LOBBY_GUEST_OLD_ROW, new: null });
+    await flushAsync();
+    await flushAsync();
+
+    check('seat restore: full room shows "Room is full"', alerts.includes('Room is full'));
+    check('seat restore: full room returns to the main menu',
+      wr.active === false && wr.room === null &&
+      ops.some(op => op[0] === 'setup-screen' && op[1] === 'add' && op[2] === 'active') &&
+      ops.some(op => op[0] === 'waiting-room-screen' && op[1] === 'remove' && op[2] === 'active'));
+    check('seat restore: full room keeps the rejoin code', getLastRoomCode() === 'ABC123');
+    check('seat restore: full room is terminal (no retries)', joinCalls === 1);
+  } finally {
+    cleanup();
+    clearLastRoomCode();
+  }
+}
+
+// Case 1c: the room started playing while we were out -> message + main menu.
+{
+  const { wr, alerts, cleanup } = createWaitingRoom();
+  try {
+    setLastRoomCode('ABC123');
+    wr.active = true;
+    wr.isHost = false;
+    wr.room = { id: ROOM_ID, code: 'ABC123', host_id: 'p1', status: 'playing', max_players: 4 };
+    wr.players = [LOBBY_HOST_ROW];
+    let joinCalls = 0;
+    wr.joinRoomFn = async () => { joinCalls++; return {}; };
+
+    await wr.handleOwnSeatRemoved();
+
+    check('seat restore: no rejoin once the game already started', joinCalls === 0);
+    check('seat restore: explains and exits when the game started',
+      alerts.length === 1 && /already started without you/i.test(alerts[0]));
+    check('seat restore: game-started exit clears the rejoin code', getLastRoomCode() === null);
+  } finally {
+    cleanup();
+  }
+}
+
+// Case 1d: the host is never a seat-restore candidate.
+{
+  const { wr, cleanup } = createWaitingRoom();
+  try {
+    wr.active = true;
+    wr.isHost = true;
+    wr.room = { id: ROOM_ID, code: 'ABC123', host_id: 'p2', status: 'waiting', max_players: 4 };
+    let joinCalls = 0;
+    wr.joinRoomFn = async () => { joinCalls++; return {}; };
+
+    await wr.handleOwnSeatRemoved();
+
+    check('seat restore: host never auto-rejoins', joinCalls === 0 && wr.active === true);
+  } finally {
+    cleanup();
+  }
+}
+
+// Case 1 (missed DELETE): a host roster broadcast without us triggers the
+// restore too, using the seat captured from the previous broadcast.
+{
+  const { wr, cleanup } = createWaitingRoom();
+  try {
+    wr.active = true;
+    wr.isHost = false;
+    wr.room = { id: ROOM_ID, code: 'ABC123', host_id: 'p1', status: 'waiting', max_players: 4 };
+
+    // First broadcast still contains us -> captures our last seat.
+    wr.onPlayersUpdated({ players: [LOBBY_HOST_ROW, { ...LOBBY_GUEST_OLD_ROW, is_connected: true }] });
+    check('playersUpdated: remembers our seat for the restore',
+      wr.myLastSeat?.player_name === 'Guest' && wr.myLastSeat?.token === 'dog');
+
+    const joinCalls = [];
+    wr.joinRoomFn = async (code, opts) => {
+      joinCalls.push({ code, opts });
+      return {
+        room: wr.room,
+        player: LOBBY_GUEST_NEW_ROW,
+        players: [LOBBY_HOST_ROW, LOBBY_GUEST_NEW_ROW],
+        isRejoin: false
+      };
+    };
+    const enterCalls = [];
+    wr.enterRoom = async (data) => { enterCalls.push(data); };
+
+    // Host roster no longer contains us (DELETE was missed while offline).
+    wr.onPlayersUpdated({ players: [LOBBY_HOST_ROW] });
+    await flushAsync();
+
+    check('playersUpdated: missing seat triggers auto-rejoin',
+      joinCalls.length === 1 && joinCalls[0].opts.playerName === 'Guest' &&
+      joinCalls[0].opts.token === 'dog');
+    check('playersUpdated: lobby re-entered after restore', enterCalls.length === 1);
+  } finally {
+    cleanup();
+  }
+}
+
+// Case 2: game_started with a roster that does not include us -> message and
+// main menu instead of entering the game without a seat.
+{
+  const { wr, alerts, cleanup } = createWaitingRoom();
+  try {
+    setLastRoomCode('ABC123');
+    wr.active = true;
+    wr.isHost = false;
+    wr.room = { id: ROOM_ID, code: 'ABC123', host_id: 'p1', status: 'waiting', max_players: 4 };
+    wr.players = [LOBBY_HOST_ROW];
+    const started = [];
+    const unsub = EventBus.on('multiplayer:startGame', (data) => started.push(data));
+
+    wr.onGameStarted({
+      state: { turn: 1 },
+      players: [LOBBY_HOST_ROW, { ...LOBBY_GUEST_OLD_ROW, player_id: 'p3' }]
+    });
+    await flushAsync();
+
+    check('game_started: guest without a seat does not enter the game', started.length === 0);
+    check('game_started: guest without a seat gets a message',
+      alerts.length === 1 && /started without you/i.test(alerts[0]));
+    check('game_started: exits to the main menu and clears rejoin code',
+      wr.active === false && wr.room === null && getLastRoomCode() === null);
+    unsub();
+  } finally {
+    cleanup();
+    clearLastRoomCode();
+  }
+}
+
+// Case 2 (control): game_started with us in the roster enters the game.
+{
+  const { wr, alerts, cleanup } = createWaitingRoom();
+  try {
+    wr.active = true;
+    wr.isHost = false;
+    wr.room = { id: ROOM_ID, code: 'ABC123', host_id: 'p1', status: 'waiting', max_players: 4 };
+    wr.players = [LOBBY_HOST_ROW, { ...LOBBY_GUEST_OLD_ROW, is_connected: true }];
+    const started = [];
+    const unsub = EventBus.on('multiplayer:startGame', (data) => started.push(data));
+
+    wr.onGameStarted({ state: { turn: 1 }, players: [LOBBY_HOST_ROW, LOBBY_GUEST_OLD_ROW] });
+
+    check('game_started: guest with a seat enters the game',
+      started.length === 1 && started[0].players.length === 2 &&
+      started[0].isHost === false && started[0].initialState.turn === 1);
+    check('game_started: lobby deactivated after entering', wr.active === false);
+    check('game_started: no alert when seated', alerts.length === 0);
+    unsub();
+  } finally {
+    cleanup();
+  }
 }
 
 console.log('\n--- HostWatcher ---');
