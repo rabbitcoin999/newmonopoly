@@ -541,10 +541,13 @@ export class GameState {
     
     const oldPosition = player.position;
     const passedGo = this.moveToPosition(player, destination);
-    
+
     if (passedGo && destination !== 0) {
       player.addMoney(GO_SALARY);
       eventBus.emit('player:passedGo', { player });
+      // Same pair of events a normal roll emits for passing GO, so the HUD
+      // and property panel refresh immediately
+      eventBus.emit('player:moneyChanged', { player, amount: GO_SALARY, reason: 'Passed GO' });
     }
     
     eventBus.emit('player:moved', { 
@@ -881,7 +884,7 @@ export class GameState {
         this.liquidateAssets(player, amount);
         if (player.money < amount) {
           // Still short - hand over everything and go bankrupt
-          if (creditor) creditor.addMoney(player.money);
+          // (declareBankruptcy announces the estate cash to the creditor)
           this.declareBankruptcy(player, creditor);
           return { bankrupt: true };
         }
@@ -1013,6 +1016,20 @@ export class GameState {
     } else {
       // Bank takes everything - return to bank
       this.propertyManager.transferProperties(player.id, null);
+    }
+
+    // Announce the cash movements so every display updates at once: the
+    // bankrupt player's money went to zero and the creditor (if any) took
+    // the estate cash
+    if (remainingCash > 0) {
+      eventBus.emit('player:moneyChanged', {
+        player, amount: -remainingCash, reason: 'Bankrupt'
+      });
+      if (creditor) {
+        eventBus.emit('player:moneyChanged', {
+          player: creditor, amount: remainingCash, reason: `From ${player.name} (bankrupt)`
+        });
+      }
     }
     
     this.recordSnapshotEvent('player:bankrupt', {

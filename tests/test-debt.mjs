@@ -242,5 +242,80 @@ check('shortage: paid half price for all 9 levels', h9.money === 9 * 25);
 check('shortage: buildings returned to the bank',
   pm9.availableHotels === 12 && pm9.availableHouses === 6);
 
+// --- Test 12: money movements are always announced to the UI ---
+// Every cash change must emit player:moneyChanged (or a summary event the
+// HUD refreshes on), so no display is left stale: buy, rent, tax, fees,
+// cards, trades, bankruptcy estate transfers.
+
+// Bankruptcy to a creditor: the estate cash and the zeroed balance are
+// both announced
+{
+  const gsB = new GameState();
+  gsB.initGame([
+    { token: 'dog', name: 'Debtor', type: 'human' },
+    { token: 'car', name: 'Creditor', type: 'human' }
+  ]);
+  const debtor = gsB.players[0];
+  const creditor = gsB.players[1];
+  debtor.money = 175;
+
+  const moneyEvents = [];
+  const unsub = eventBus.on('player:moneyChanged', (data) => moneyEvents.push(data));
+  gsB.declareBankruptcy(debtor, creditor);
+  unsub();
+
+  const debtorEvent = moneyEvents.find(e => e.player === debtor);
+  const creditorEvent = moneyEvents.find(e => e.player === creditor);
+  check('bankruptcy: bankrupt balance zeroing is announced',
+    !!debtorEvent && debtorEvent.amount === -175);
+  check('bankruptcy: creditor estate cash is announced',
+    !!creditorEvent && creditorEvent.amount === 175);
+  check('bankruptcy: balances actually moved',
+    debtor.money === 0 && creditor.money === 1500 + 175);
+}
+
+// AI cannot pay: the creditor scoops the remaining cash before bankruptcy
+{
+  const gsC = new GameState();
+  gsC.initGame([
+    { token: 'dog', name: 'Creditor', type: 'human' },
+    { token: 'car', name: 'AI Broke', type: 'ai_easy' }
+  ]);
+  const creditor = gsC.players[0];
+  const aiBroke = gsC.players[1];
+  aiBroke.money = 30;
+
+  const moneyEvents = [];
+  const unsub = eventBus.on('player:moneyChanged', (data) => moneyEvents.push(data));
+  const result = gsC.requestPayment(aiBroke, 500, creditor, 'Huge rent');
+  unsub();
+
+  check('AI bankruptcy: creditor scooped the remaining cash',
+    result.bankrupt === true && creditor.money === 1500 + 30);
+  const creditorEvent = moneyEvents.find(e => e.player === creditor && e.amount === 30);
+  check('AI bankruptcy: creditor scoop is announced', !!creditorEvent);
+}
+
+// Passing GO via a "move to destination" card pays $200 with the same
+// moneyChanged event a normal roll emits
+{
+  const gsD = new GameState();
+  gsD.initGame([
+    { token: 'dog', name: 'Mover', type: 'human' },
+    { token: 'car', name: 'Other', type: 'human' }
+  ]);
+  const mover = gsD.players[0];
+  mover.position = 39; // one step before GO
+
+  const moneyEvents = [];
+  const unsub = eventBus.on('player:moneyChanged', (data) => moneyEvents.push(data));
+  gsD.executeMoveCard(mover, { type: 'move', destination: 5, text: 'test' });
+  unsub();
+
+  check('card move past GO: salary paid', mover.money === 1500 + 200);
+  const goEvent = moneyEvents.find(e => e.player === mover && e.amount === 200);
+  check('card move past GO: salary is announced', !!goEvent);
+}
+
 console.log(failures === 0 ? '\nALL TESTS PASSED' : `\n${failures} TEST(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

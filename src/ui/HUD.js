@@ -40,6 +40,17 @@ export class HUD {
     eventBus.on('player:bankrupt', (data) => {
       const to = data.creditor ? ` Property goes to ${data.creditor.name}.` : ' Assets return to the bank.';
       this.showMessage(`💀 ${data.player.name} is bankrupt!${to}`, 4000);
+      // The estate cash moves without a dedicated display event on some
+      // paths - refresh so the creditor's new balance shows immediately
+      this.updateCurrentPlayerDisplay();
+      this.renderAllPlayers();
+    });
+
+    // Passing GO always pays $200 - some paths announce it through this
+    // event alone, so refresh the money displays here too
+    eventBus.on('player:passedGo', () => {
+      this.updateCurrentPlayerDisplay();
+      this.renderAllPlayers();
     });
 
     // Trading moves money without player:moneyChanged events - refresh the
