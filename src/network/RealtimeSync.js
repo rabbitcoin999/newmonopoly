@@ -11,10 +11,11 @@ import { isPresenceOnline, getOnlinePresenceIds } from './multiplayerState.js';
  * - State updates (from host to clients)
  */
 export class RealtimeSync {
-  constructor(roomId, roomCode) {
+  constructor(roomId, roomCode, deps = {}) {
     this.roomId = roomId;
     this.roomCode = roomCode;
     this.playerId = getPlayerId();
+    this.client = deps.client || supabase;
     this.channel = null;
     this.presenceState = {};
     this.isHost = false;
@@ -26,6 +27,11 @@ export class RealtimeSync {
     this.onGameStarted = null;
     this.onHostChanged = null;
     this.onStateRequest = null;
+    // Fired when the channel re-subscribes after a drop (never on the first
+    // subscribe). Missed messages are not replayed, so listeners use this to
+    // re-check authoritative state.
+    this.onReconnect = null;
+    this._everSubscribed = false;
   }
 
   /**
@@ -36,7 +42,7 @@ export class RealtimeSync {
     this.isHost = isHost;
     
     // Create channel for this room
-    this.channel = supabase.channel(`room:${this.roomCode}`, {
+    this.channel = this.client.channel(`room:${this.roomCode}`, {
       config: {
         presence: {
           key: this.playerId
@@ -113,6 +119,8 @@ export class RealtimeSync {
     // Subscribe to channel
     await this.channel.subscribe(async (status) => {
       if (status === 'SUBSCRIBED') {
+        const isReconnect = this._everSubscribed;
+        this._everSubscribed = true;
         // Track presence
         await this.channel.track({
           playerId: this.playerId,
@@ -120,6 +128,13 @@ export class RealtimeSync {
           online_at: new Date().toISOString()
         });
         console.log('Realtime connected to room:', this.roomCode);
+        if (isReconnect && this.onReconnect) {
+          try {
+            this.onReconnect();
+          } catch (error) {
+            console.warn('Realtime reconnect handler failed:', error);
+          }
+        }
       }
     });
   }
@@ -266,7 +281,7 @@ export class RealtimeSync {
   async disconnect() {
     if (this.channel) {
       await this.channel.untrack();
-      await supabase.removeChannel(this.channel);
+      await this.client.removeChannel(this.channel);
       this.channel = null;
     }
   }

@@ -8,6 +8,7 @@ import {
 } from '../utils/Constants.js';
 import {
   getRoomDetails,
+  getRoomRecoveryState,
   leaveRoom,
   addAIPlayer,
   removeAIPlayer,
@@ -71,6 +72,11 @@ export class WaitingRoom {
     this.myLastSeat = null;
     this.seatRestorePending = false;
     this.joinRoomFn = joinRoom;
+
+    // Post-reconnect recovery (messages sent while offline are not replayed):
+    // guards concurrent recovery reads; recoveryStateFn is an injectable seam.
+    this.lobbyRecoveryPending = false;
+    this.recoveryStateFn = getRoomRecoveryState;
 
     // Host-loss watcher (clients only; no host migration)
     this.hostWatcher = null;
@@ -144,6 +150,11 @@ export class WaitingRoom {
     this.realtimeSync.onGameStarted = (payload) => {
       this.onGameStarted(payload);
     };
+
+    // A reconnected channel does not replay missed messages: re-check the
+    // room state from the database (the game may have started or our seat
+    // may have been freed while we were offline).
+    this.realtimeSync.onReconnect = () => this.recoverLobbyAfterReconnect();
 
     // A rejoin into a room that is already playing must fetch the host's
     // current snapshot and enter the game screen directly (not the lobby).
@@ -420,6 +431,87 @@ export class WaitingRoom {
       });
     } finally {
       this.seatRestorePending = false;
+    }
+  }
+
+  // === Recovery after a realtime reconnect ===
+
+  /**
+   * Realtime messages sent while this tab was offline are not replayed, so a
+   * reconnecting guest can have missed the game start (or their seat being
+   * freed). Re-read the room and roster from the database and route to the
+   * right flow:
+   * - waiting + seated: refresh the stale lobby list
+   * - waiting + seat freed: seat-restore flow
+   * - playing + seated: existing snapshot-rejoin flow
+   * - playing + seat freed, or room gone: message + main menu
+   */
+  async recoverLobbyAfterReconnect() {
+    if (!this.active || this.isHost || !this.room || this.rejoinPending) return;
+    if (this.seatRestorePending || this.lobbyRecoveryPending) return;
+    this.lobbyRecoveryPending = true;
+
+    try {
+      const roomId = this.room.id;
+      const { room, players } = await this.recoveryStateFn(roomId);
+
+      // The lobby may have been left (or another recovery/restore may have
+      // taken over) while the database read was in flight.
+      if (!this.active || !this.room || this.room.id !== roomId) return;
+      if (this.rejoinPending || this.seatRestorePending) return;
+
+      if (!room) {
+        await this.exitLobbyToMenu(
+          'This room no longer exists. Returning to the main menu.',
+          { clearLastRoom: true }
+        );
+        return;
+      }
+
+      const myRow = players.find(p => p.player_id === this.playerId);
+
+      if (room.status === 'waiting') {
+        if (myRow) {
+          // Still seated: refresh the list (events missed while offline).
+          this.room = room;
+          this.players = applyLobbyPresence(players, {
+            onlineIds: this.onlineIds,
+            presenceReady: this.presenceReady,
+            selfId: this.playerId
+          });
+          this.updatePlayersList();
+          this.updateHostControls();
+          return;
+        }
+        // Seat was freed while we were offline.
+        this.room = room;
+        await this.handleOwnSeatRemoved();
+        return;
+      }
+
+      // The game started while we were offline.
+      if (myRow) {
+        // Existing rejoin flow: enterRoom arms the snapshot machinery.
+        await this.enterRoom({
+          room,
+          player: myRow,
+          players,
+          isHost: false,
+          isRejoin: true
+        });
+        return;
+      }
+
+      await this.exitLobbyToMenu(
+        'The game has started without you - your seat was freed after the connection dropped.',
+        { clearLastRoom: true }
+      );
+    } catch (error) {
+      // Could not reach the database (probably still offline): stay in the
+      // lobby; the next reconnect retries the recovery.
+      console.warn('Lobby recovery check failed:', error);
+    } finally {
+      this.lobbyRecoveryPending = false;
     }
   }
 

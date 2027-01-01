@@ -457,6 +457,42 @@ export async function removeDisconnectedLobbyPlayer(roomId, playerId, deps = {})
 }
 
 /**
+ * Re-read the room and its roster after a realtime reconnect. Uses
+ * maybeSingle so a deleted room comes back as { room: null } instead of an
+ * error - a network failure still throws so the caller can stay put and
+ * retry on the next reconnect.
+ * @param {string} roomId - Room UUID
+ * @param {Object} [deps]
+ * @returns {Promise<{room: Object|null, players: Object[]}>}
+ */
+export async function getRoomRecoveryState(roomId, deps = {}) {
+  const client = resolveClient(deps);
+
+  const { data: room, error: roomError } = await client
+    .from('rooms')
+    .select('*')
+    .eq('id', roomId)
+    .maybeSingle();
+  if (roomError) {
+    throw new Error(`Failed to get room: ${roomError.message}`);
+  }
+  if (!room) {
+    return { room: null, players: [] };
+  }
+
+  const { data: players, error: playersError } = await client
+    .from('room_players')
+    .select('*')
+    .eq('room_id', room.id)
+    .order('player_index');
+  if (playersError) {
+    throw new Error(`Failed to get players: ${playersError.message}`);
+  }
+
+  return { room, players };
+}
+
+/**
  * Get list of public waiting rooms
  * @returns {Promise<Object[]>}
  */
@@ -645,6 +681,7 @@ export default {
   removeDisconnectedLobbyPlayer,
   getPublicRooms,
   getRoomDetails,
+  getRoomRecoveryState,
   addAIPlayer,
   removeAIPlayer,
   updateRoomStatus,

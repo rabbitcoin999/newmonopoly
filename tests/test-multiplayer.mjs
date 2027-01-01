@@ -32,9 +32,12 @@ import {
   joinRoom,
   isPlayerOnlineInRoom,
   syncRoomRosterForStart,
-  removeDisconnectedLobbyPlayer
+  removeDisconnectedLobbyPlayer,
+  getRoomRecoveryState
 } from '../src/network/RoomManager.js';
+import { RealtimeSync } from '../src/network/RealtimeSync.js';
 import { ClientController } from '../src/network/ClientController.js';
+import { HostController } from '../src/network/HostController.js';
 import { WaitingRoom } from '../src/ui/WaitingRoom.js';
 import EventBus from '../src/utils/EventBus.js';
 
@@ -169,6 +172,7 @@ class FakeChannel {
     this.state = JSON.parse(JSON.stringify(initialPresence || {}));
     this.autoSync = autoSync;
     this.syncHandlers = [];
+    this.subscribeCallback = null;
     this.subscribed = false;
     this.removed = false;
   }
@@ -182,6 +186,7 @@ class FakeChannel {
 
   subscribe(callback) {
     this.subscribed = true;
+    this.subscribeCallback = callback;
     if (this.autoSync) {
       queueMicrotask(() => {
         if (typeof callback === 'function') callback('SUBSCRIBED');
@@ -189,6 +194,11 @@ class FakeChannel {
       queueMicrotask(() => this.emitSync(this.state));
     }
     return this;
+  }
+
+  /** Simulate a channel status transition (e.g. drop + re-subscribe). */
+  emitStatus(status) {
+    if (typeof this.subscribeCallback === 'function') this.subscribeCallback(status);
   }
 
   presenceState() { return this.state; }
@@ -1056,6 +1066,237 @@ const flushAsync = () => new Promise(resolve => setImmediate(resolve));
   }
 }
 
+console.log('\n--- lobby recovery after realtime reconnect ---');
+
+// RealtimeSync fires onReconnect when the channel re-subscribes after a drop.
+// Broadcasts sent while offline are never replayed (the fake channel has no
+// backlog), so the recovery DB read is what restores the truth.
+{
+  const client = createFakeClient({ presence: {}, autoSync: true });
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = makeFakeStorage({ monopoly_player_id: 'p2' });
+  try {
+    const rs = new RealtimeSync(ROOM_ID, 'ABC123', { client });
+    let reconnects = 0;
+    rs.onReconnect = () => { reconnects++; };
+
+    await rs.connect(false);
+    await flushAsync();
+    check('recovery: no onReconnect on the first subscribe', reconnects === 0);
+
+    client.channels[0].emitStatus('CHANNEL_ERROR');
+    client.channels[0].emitStatus('SUBSCRIBED');
+    await flushAsync();
+    check('recovery: onReconnect fires after a drop + re-subscribe', reconnects === 1);
+
+    client.channels[0].emitStatus('SUBSCRIBED');
+    await flushAsync();
+    check('recovery: every re-subscribe re-fires onReconnect', reconnects === 2);
+    check('recovery: reconnect used the injected client',
+      client.channels[0].name === 'room:ABC123');
+  } finally {
+    globalThis.localStorage = previousStorage;
+  }
+}
+
+// getRoomRecoveryState: null room when deleted, roster otherwise.
+{
+  const client = createFakeClient({ rooms: [WAITING_ROOM], players: ROSTER });
+  const state = await getRoomRecoveryState(ROOM_ID, { client });
+  check('getRoomRecoveryState: returns room + roster',
+    state.room?.id === ROOM_ID && state.players.length === 2);
+
+  const gone = await getRoomRecoveryState(ROOM_ID, { client: createFakeClient({}) });
+  check('getRoomRecoveryState: deleted room comes back as null, not an error',
+    gone.room === null && gone.players.length === 0);
+}
+
+// Recovery branches. Each starts as a guest in a stale lobby right after the
+// realtime channel reconnected.
+function createRecoveringLobby() {
+  const ctx = createWaitingRoom();
+  ctx.wr.active = true;
+  ctx.wr.isHost = false;
+  ctx.wr.room = { id: ROOM_ID, code: 'ABC123', host_id: 'p1', status: 'waiting', max_players: 4 };
+  ctx.wr.presenceReady = true;
+  ctx.wr.onlineIds = ['p1'];
+  // Stand-in for the reconnected RealtimeSync (enterRoom is stubbed below).
+  ctx.wr.realtimeSync = {
+    onReconnect: null,
+    disconnect: async () => {},
+    isPlayerOnline: () => false,
+    presenceState: () => ({})
+  };
+  ctx.enterCalls = [];
+  ctx.wr.enterRoom = async (data) => { ctx.enterCalls.push(data); };
+  ctx.joinCalls = 0;
+  ctx.wr.joinRoomFn = async () => { ctx.joinCalls++; return {}; };
+  return ctx;
+}
+
+// Case A: waiting + own row exists -> just refresh the list.
+{
+  const { wr, alerts, enterCalls, joinCalls, cleanup } = createRecoveringLobby();
+  try {
+    wr.players = [LOBBY_HOST_ROW]; // stale: missed a join while offline
+    const freshRoster = [
+      LOBBY_HOST_ROW,
+      {
+        id: 'row-3', room_id: ROOM_ID, player_id: 'p3', player_name: 'Late',
+        token: 'hat', player_index: 2, is_host: false, is_ai: false, is_connected: true
+      },
+      LOBBY_GUEST_OLD_ROW
+    ];
+    wr.recoveryStateFn = async () => ({ room: { ...wr.room }, players: freshRoster });
+
+    await wr.recoverLobbyAfterReconnect();
+
+    check('recovery: waiting + seated refreshes the lobby list',
+      wr.players.length === 3 && wr.players.some(p => p.player_id === 'p3'));
+    check('recovery: waiting + seated does not rejoin or alert',
+      joinCalls === 0 && enterCalls.length === 0 && alerts.length === 0);
+    check('recovery: waiting + seated keeps the lobby active', wr.active === true);
+  } finally {
+    cleanup();
+  }
+}
+
+// Case B: waiting + own row missing -> existing seat-restore flow.
+{
+  const { wr, alerts, enterCalls, cleanup } = createRecoveringLobby();
+  try {
+    wr.players = [LOBBY_HOST_ROW];
+    wr.myLastSeat = { player_name: 'Guest', token: 'dog' };
+    wr.recoveryStateFn = async () => ({
+      room: { ...wr.room },
+      players: [LOBBY_HOST_ROW] // our row was freed while offline
+    });
+    let rejoinCount = 0;
+    wr.joinRoomFn = async () => {
+      rejoinCount++;
+      return {
+        room: wr.room,
+        player: LOBBY_GUEST_NEW_ROW,
+        players: [LOBBY_HOST_ROW, LOBBY_GUEST_NEW_ROW],
+        isRejoin: false
+      };
+    };
+
+    await wr.recoverLobbyAfterReconnect();
+
+    check('recovery: waiting + freed seat runs the seat-restore flow',
+      rejoinCount === 1 && enterCalls.length === 1 &&
+      enterCalls[0].player.player_id === 'p2' && enterCalls[0].isRejoin === false);
+    check('recovery: waiting + freed seat shows no error', alerts.length === 0);
+  } finally {
+    cleanup();
+  }
+}
+
+// Case C: playing + own row exists -> existing snapshot-rejoin flow.
+{
+  const { wr, alerts, enterCalls, joinCalls, cleanup } = createRecoveringLobby();
+  try {
+    wr.recoveryStateFn = async () => ({
+      room: { id: ROOM_ID, code: 'ABC123', host_id: 'p1', status: 'playing', max_players: 4 },
+      players: [LOBBY_HOST_ROW, { ...LOBBY_GUEST_OLD_ROW, is_connected: true }]
+    });
+
+    await wr.recoverLobbyAfterReconnect();
+
+    check('recovery: playing + seated uses the snapshot-rejoin flow',
+      enterCalls.length === 1 && enterCalls[0].room.status === 'playing' &&
+      enterCalls[0].isRejoin === true && enterCalls[0].player.player_id === 'p2' &&
+      joinCalls === 0);
+    check('recovery: playing + seated shows no error', alerts.length === 0);
+  } finally {
+    cleanup();
+  }
+}
+
+// Case D: playing + own row missing -> message + main menu. Routed through
+// the onReconnect callback that enterRoom arms on the channel.
+{
+  const { wr, alerts, cleanup } = createRecoveringLobby();
+  try {
+    setLastRoomCode('ABC123');
+    wr.realtimeSync.onReconnect = () => wr.recoverLobbyAfterReconnect();
+    wr.recoveryStateFn = async () => ({
+      room: { id: ROOM_ID, code: 'ABC123', host_id: 'p1', status: 'playing', max_players: 4 },
+      players: [LOBBY_HOST_ROW] // seat freed, game started without us
+    });
+
+    wr.realtimeSync.onReconnect();
+    await flushAsync();
+
+    check('recovery: reconnect callback triggers the recovery flow', true);
+    check('recovery: playing + freed seat exits with a message',
+      alerts.length === 1 && /started without you/i.test(alerts[0]) &&
+      wr.active === false && wr.room === null);
+    check('recovery: playing + freed seat clears the rejoin code',
+      getLastRoomCode() === null);
+  } finally {
+    cleanup();
+    clearLastRoomCode();
+  }
+}
+
+// Case E: room gone -> message + main menu.
+{
+  const { wr, alerts, cleanup } = createRecoveringLobby();
+  try {
+    wr.recoveryStateFn = async () => ({ room: null, players: [] });
+
+    await wr.recoverLobbyAfterReconnect();
+
+    check('recovery: deleted room exits with a message',
+      alerts.length === 1 && /no longer exists/i.test(alerts[0]) &&
+      wr.active === false && wr.room === null);
+  } finally {
+    cleanup();
+  }
+}
+
+// Case F: database unreachable -> stay in the lobby, retry on next reconnect.
+{
+  const { wr, alerts, cleanup } = createRecoveringLobby();
+  try {
+    wr.recoveryStateFn = async () => { throw new Error('Failed to fetch'); };
+
+    await wr.recoverLobbyAfterReconnect();
+
+    check('recovery: db failure keeps the lobby alive',
+      alerts.length === 0 && wr.active === true && wr.room !== null);
+  } finally {
+    cleanup();
+  }
+}
+
+// Guards: host and in-progress rejoin never run the recovery.
+{
+  const hostCtx = createRecoveringLobby();
+  try {
+    hostCtx.wr.isHost = true;
+    let reads = 0;
+    hostCtx.wr.recoveryStateFn = async () => { reads++; return { room: hostCtx.wr.room, players: [] }; };
+    await hostCtx.wr.recoverLobbyAfterReconnect();
+    check('recovery: host never runs the recovery read', reads === 0);
+  } finally {
+    hostCtx.cleanup();
+  }
+
+  const rejoinCtx = createRecoveringLobby();
+  try {
+    rejoinCtx.wr.rejoinPending = true;
+    let reads = 0;
+    rejoinCtx.wr.recoveryStateFn = async () => { reads++; return { room: rejoinCtx.wr.room, players: [] }; };
+    await rejoinCtx.wr.recoverLobbyAfterReconnect();
+    check('recovery: snapshot rejoin is not interrupted', reads === 0);
+  } finally {
+    rejoinCtx.cleanup();
+  }
+}
+
 console.log('\n--- HostWatcher ---');
 
 function createFakeTimers() {
@@ -1511,6 +1752,203 @@ console.log('\n--- ClientController snapshot replay + pending Roll Dice gating -
       shouldProcessCardAcknowledgment({ isMultiplayer: true, isHost: false }) === false);
   } finally {
     unsubs.forEach(unsub => unsub());
+    globalThis.localStorage = previousStorage;
+  }
+}
+
+console.log('\n--- in-game reconnect sync (turn deadlock fix) ---');
+
+// Client direction: when the game starts, ClientController replaces the
+// waiting room's onReconnect with "ask the host for a fresh snapshot".
+{
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = makeFakeStorage({ monopoly_player_id: 'net-local' });
+  try {
+    const realtimeSync = {
+      onStateUpdate: null,
+      onGameStarted: null,
+      onReconnect: null,
+      requestStateCalls: 0,
+      requestState() { this.requestStateCalls++; }
+    };
+    const lobbyHandler = () => {}; // what WaitingRoom.enterRoom arms
+    realtimeSync.onReconnect = lobbyHandler;
+
+    const gc = { gameState: newGame(['Host', 'Guest'], ['human', 'remote']) };
+    const cc = new ClientController('room-1', realtimeSync);
+    cc.initialize(gc, [
+      { player_id: 'net-host', player_index: 0 },
+      { player_id: 'net-local', player_index: 1 }
+    ]);
+
+    check('reconnect (client): game start replaces the lobby handler',
+      typeof realtimeSync.onReconnect === 'function' &&
+      realtimeSync.onReconnect !== lobbyHandler);
+
+    // The turn passed to us while offline: reconnecting must pull the
+    // host's snapshot (the state_update that announced our turn is gone).
+    realtimeSync.onReconnect();
+    check('reconnect (client): asks the host for a fresh snapshot',
+      realtimeSync.requestStateCalls === 1);
+
+    cc.destroy();
+    check('reconnect (client): destroy clears the handler',
+      realtimeSync.onReconnect === null);
+  } finally {
+    globalThis.localStorage = previousStorage;
+  }
+}
+
+// Host direction: when the game starts, HostController replaces the waiting
+// room's onReconnect with "re-broadcast the authoritative state".
+{
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = makeFakeStorage({ monopoly_player_id: 'net-host' });
+  try {
+    const realtimeSync = {
+      onPlayerAction: null,
+      onStateRequest: null,
+      onReconnect: null,
+      broadcasts: [],
+      broadcastState(state) { this.broadcasts.push(state); }
+    };
+    const lobbyHandler = () => {};
+    realtimeSync.onReconnect = lobbyHandler;
+
+    const hc = new HostController('room-1', realtimeSync, {
+      onAITakeover: null,
+      onPlayerReconnected: null
+    });
+    hc._setupGameEventListeners = () => {}; // keep the shared EventBus clean
+    hc.saveTimer = true; // skip the throttled crash-recovery DB write
+    hc.initialize({ gameState: newGame(['Host', 'Guest'], ['human', 'remote']) }, [
+      { player_id: 'net-host', player_index: 0 },
+      { player_id: 'net-guest', player_index: 1 }
+    ]);
+
+    check('reconnect (host): game start replaces the lobby handler',
+      typeof realtimeSync.onReconnect === 'function' &&
+      realtimeSync.onReconnect !== lobbyHandler);
+
+    // The host's channel dropped right after it passed the turn: reconnecting
+    // must re-broadcast so the guest (who missed the update) catches up.
+    realtimeSync.onReconnect();
+    check('reconnect (host): broadcasts the current state',
+      realtimeSync.broadcasts.length === 1 &&
+      Array.isArray(realtimeSync.broadcasts[0].players) &&
+      realtimeSync.broadcasts[0].players.length === 2);
+
+    hc.destroy();
+    check('reconnect (host): destroy clears the handler',
+      realtimeSync.onReconnect === null &&
+      realtimeSync.onStateRequest === null);
+  } finally {
+    globalThis.localStorage = previousStorage;
+  }
+}
+
+console.log('\n--- reconnect reopens lost pending prompts ---');
+
+// The reconnect handler must clear the once-per-landing prompt guards BEFORE
+// asking for the snapshot, so a buy/auction answer lost in the blackout can
+// be asked again.
+{
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = makeFakeStorage({ monopoly_player_id: 'net-local' });
+  try {
+    let keysAtRequest = null;
+    const realtimeSync = {
+      onStateUpdate: null,
+      onGameStarted: null,
+      onReconnect: null,
+      requestStateCalls: 0,
+      requestState() {
+        this.requestStateCalls++;
+        keysAtRequest = {
+          unowned: cc.unownedPromptKey,
+          auction: cc.auctionKey
+        };
+      }
+    };
+    const cc = new ClientController('room-1', realtimeSync);
+    cc.initialize({ gameState: newGame() }, [{ player_id: 'net-local', player_index: 0 }]);
+
+    // Prompt guards left over from before the connection dropped.
+    cc.unownedPromptKey = '3:1';
+    cc.auctionKey = '19:1:100:human';
+
+    realtimeSync.onReconnect();
+
+    check('reconnect: prompts guards cleared before the snapshot request',
+      keysAtRequest.unowned === null && keysAtRequest.auction === null);
+    check('reconnect: snapshot requested exactly once',
+      realtimeSync.requestStateCalls === 1);
+  } finally {
+    globalThis.localStorage = previousStorage;
+  }
+}
+
+// End to end: the guest pressed Buy while offline, the action never reached
+// the host, and the reconnect snapshot still shows the pending decision ->
+// the buy popup must reopen and Roll Dice must stay gated on it.
+{
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = makeFakeStorage({ monopoly_player_id: 'net-local' });
+  try {
+    const gs = newGame(['Host', 'Guest'], ['human', 'remote']);
+    gs.applyLocalSeat(1);
+    gs.currentPlayerIndex = 1;
+    gs.turnPhase = TURN_PHASES.ACTION;
+    gs.players[1].position = 1; // Mediterranean Avenue, unowned
+
+    const gc = {
+      gameState: gs,
+      propertyPanel: null,
+      propertyPopup: { popup: { classList: { contains: () => true } }, hide() {} },
+      jailModal: { show() {}, hide() {} },
+      debtModal: { isActive: false, show() {}, hide() {} },
+      auctionModal: { show() {}, hide() {} },
+      hud: {
+        renders: [],
+        renderTurnPanel(player, phase, options) {
+          this.renders.push({ player, phase, pendingDecision: options?.pendingDecision ?? null });
+        }
+      },
+      syncLoadedVisuals() {}
+    };
+    const realtimeSync = {
+      onStateUpdate: null,
+      onGameStarted: null,
+      onReconnect: null,
+      requestState() {}
+    };
+
+    const cc = new ClientController('room-1', realtimeSync);
+    cc.initialize(gc, [
+      { player_id: 'net-host', player_index: 0 },
+      { player_id: 'net-local', player_index: 1 }
+    ]);
+    cc.syncInitialState();
+
+    // The popup was shown before the connection dropped, so the guard is set.
+    cc.unownedPromptKey = `${gs.turnNumber}:1`;
+
+    const unownedEvents = [];
+    const unsub = EventBus.on('property:unowned', (data) => unownedEvents.push(data));
+    try {
+      realtimeSync.onReconnect(); // clears the guards + requests the snapshot
+      realtimeSync.onStateUpdate({ state: gs.toJSON() }); // host snapshot: buy still pending
+
+      check('reconnect: pending buy prompt reopens after a lost action',
+        unownedEvents.length === 1 && unownedEvents[0].player.id === 1 &&
+        unownedEvents[0].space.name === 'Mediterranean Avenue' &&
+        unownedEvents[0].price === 60);
+      check('reconnect: roll dice stays gated on the reopened buy decision',
+        gc.hud.renders[gc.hud.renders.length - 1].pendingDecision === 'buy');
+    } finally {
+      unsub();
+    }
+  } finally {
     globalThis.localStorage = previousStorage;
   }
 }
