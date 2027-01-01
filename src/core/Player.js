@@ -126,6 +126,17 @@ export class Player {
     return false;
   }
 
+  // Give a get out of jail free card away WITHOUT changing jail state.
+  // useGetOutOfJailCard() also leaves jail, which must only happen when the
+  // card is actually played - not when it is traded or handed over.
+  removeGetOutOfJailCard() {
+    if (this.getOutOfJailCards > 0) {
+      this.getOutOfJailCards--;
+      return true;
+    }
+    return false;
+  }
+
   // Add get out of jail free card
   addGetOutOfJailCard() {
     this.getOutOfJailCards++;

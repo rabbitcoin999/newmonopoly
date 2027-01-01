@@ -26,6 +26,10 @@ export class GameState {
     this.pendingCard = null; // Card being executed
     this.pendingCardRent = null; // Special rent modifier from card
     this.pendingDebts = []; // Queue of unresolved human debts (FIFO)
+    // One pending trade offer (plain data, host-authoritative). It lives in
+    // the game state so every screen can rebuild the trade UI from a
+    // snapshot. null when no trade is on the table.
+    this.pendingTrade = null;
     // Small ordered log of player-visible events (cards, rent, tax,
     // bankruptcy). Snapshots carry it so clients can replay the popup/HUD
     // messages once without re-showing them on later snapshots.
@@ -62,6 +66,7 @@ export class GameState {
     this.recentEvents = [];
     this.pendingCard = null;
     this.pendingCardRent = null;
+    this.pendingTrade = null;
     
     eventBus.emit('game:started', { 
       players: this.players,
@@ -1071,6 +1076,25 @@ export class GameState {
         participants: this.auction.participants.map(p => p.id),
         passedPlayers: Array.from(this.auction.passedPlayers)
       },
+      // Pending trade offer in plain data (seat indexes + numbers, no Player
+      // objects) so every screen can rebuild the trade UI from a snapshot
+      pendingTrade: this.pendingTrade ? {
+        id: this.pendingTrade.id,
+        fromPlayer: this.pendingTrade.fromPlayer,
+        toPlayer: this.pendingTrade.toPlayer,
+        offering: {
+          properties: [...this.pendingTrade.offering.properties],
+          money: this.pendingTrade.offering.money,
+          jailCards: this.pendingTrade.offering.jailCards
+        },
+        requesting: {
+          properties: [...this.pendingTrade.requesting.properties],
+          money: this.pendingTrade.requesting.money,
+          jailCards: this.pendingTrade.requesting.jailCards
+        },
+        createdAt: this.pendingTrade.createdAt,
+        status: this.pendingTrade.status
+      } : null,
       // Ordered player-visible events (cards/rent/tax/bankruptcy) for clients
       eventSeq: this.eventSeq,
       recentEvents: this.recentEvents.map(record => ({
@@ -1108,6 +1132,38 @@ export class GameState {
       .filter(d => d.player);
     // Restore an auction that was in progress when the snapshot was taken.
     this.auction.restore(data.auction, this.players);
+    // Restore a pending trade offer (plain data; ids only). Malformed or
+    // half-written entries are dropped rather than trusted.
+    this.pendingTrade = null;
+    const savedTrade = data.pendingTrade;
+    if (savedTrade &&
+        typeof savedTrade.id === 'string' &&
+        Number.isInteger(savedTrade.fromPlayer) &&
+        Number.isInteger(savedTrade.toPlayer) &&
+        this.players[savedTrade.fromPlayer] &&
+        this.players[savedTrade.toPlayer]) {
+      this.pendingTrade = {
+        id: savedTrade.id,
+        fromPlayer: savedTrade.fromPlayer,
+        toPlayer: savedTrade.toPlayer,
+        offering: {
+          properties: Array.isArray(savedTrade.offering?.properties)
+            ? savedTrade.offering.properties.filter(Number.isInteger)
+            : [],
+          money: Number(savedTrade.offering?.money) || 0,
+          jailCards: Number(savedTrade.offering?.jailCards) || 0
+        },
+        requesting: {
+          properties: Array.isArray(savedTrade.requesting?.properties)
+            ? savedTrade.requesting.properties.filter(Number.isInteger)
+            : [],
+          money: Number(savedTrade.requesting?.money) || 0,
+          jailCards: Number(savedTrade.requesting?.jailCards) || 0
+        },
+        createdAt: Number(savedTrade.createdAt) || Date.now(),
+        status: 'pending'
+      };
+    }
     // Restore the snapshot event log (cards/rent/tax/bankruptcy) so clients
     // can replay only unseen events and dedupe later snapshots.
     this.recentEvents = Array.isArray(data.recentEvents)

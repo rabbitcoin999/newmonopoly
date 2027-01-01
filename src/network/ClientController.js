@@ -222,8 +222,14 @@ export class ClientController {
     // Turn-based actions require it to be our turn
     const turnActions = ['ROLL_DICE', 'END_TURN', 'BUY_PROPERTY', 'AUCTION',
                          'PAY_JAIL_FINE', 'USE_JAIL_CARD', 'ROLL_FOR_JAIL'];
-    
+
     if (turnActions.includes(actionType)) {
+      // While this player's own trade offer waits for an answer they cannot
+      // roll or end the turn (the host blocks both actions too)
+      if ((actionType === 'ROLL_DICE' || actionType === 'END_TURN') &&
+          this.gameState.pendingTrade) {
+        return false;
+      }
       return this.isLocalPlayerTurn();
     }
     
@@ -250,11 +256,30 @@ export class ClientController {
       return true;
     }
     
-    // Trade actions
-    if (actionType.startsWith('TRADE_')) {
+    // Trade actions: cheap local guards - the host re-validates everything
+    if (actionType === 'TRADE_PROPOSE') {
+      if (!this.isLocalPlayerTurn()) return false;
+      if (this.gameState.pendingTrade) return false; // one trade at a time
+      if (this.gameState.auction?.isActive) return false;
+      if (this.gameState.awaitingDebt) return false;
+      // An unanswered buy prompt owns the ACTION phase
+      if (this.gameState.turnPhase === TURN_PHASES.ACTION) {
+        const local = this.gameState.players[this.localPlayerIndex];
+        if (local) {
+          const property = this.gameState.propertyManager?.getProperty(local.position);
+          const space = BOARD_SPACES[local.position];
+          if (property && property.owner == null && space?.price) return false;
+        }
+      }
       return true;
     }
-    
+    if (actionType === 'TRADE_ACCEPT' || actionType === 'TRADE_REJECT') {
+      return this.gameState.pendingTrade?.toPlayer === this.localPlayerIndex;
+    }
+    if (actionType === 'TRADE_CANCEL') {
+      return this.gameState.pendingTrade?.fromPlayer === this.localPlayerIndex;
+    }
+
     return false;
   }
 
@@ -313,16 +338,38 @@ export class ClientController {
     this.sendAction('UNMORTGAGE', { position });
   }
 
-  proposeTrade(trade) {
-    this.sendAction('TRADE_PROPOSE', { trade });
+  /**
+   * Send a trade offer to the host. `offer` is plain data
+   * ({ toPlayerIndex, offering, requesting }) - never Player objects. The
+   * host takes the proposer's seat from this browser's player ID.
+   * @param {Object} offer
+   */
+  proposeTrade(offer) {
+    this.sendAction('TRADE_PROPOSE', offer);
   }
 
-  acceptTrade() {
-    this.sendAction('TRADE_ACCEPT');
+  /**
+   * Accept the pending trade; carries its id so a stale reply is ignored.
+   * @param {string} id
+   */
+  acceptTrade(id) {
+    this.sendAction('TRADE_ACCEPT', { id });
   }
 
-  rejectTrade() {
-    this.sendAction('TRADE_REJECT');
+  /**
+   * Reject the pending trade; carries its id so a stale reply is ignored.
+   * @param {string} id
+   */
+  rejectTrade(id) {
+    this.sendAction('TRADE_REJECT', { id });
+  }
+
+  /**
+   * Cancel the pending trade the local player proposed.
+   * @param {string} id
+   */
+  cancelTrade(id) {
+    this.sendAction('TRADE_CANCEL', { id });
   }
 
   declareBankruptcy() {
@@ -417,6 +464,12 @@ export class ClientController {
     }
     
     this._syncAuctionPrompts();
+
+    // Rebuild the trade modal from the snapshot's pendingTrade (responder
+    // gets Accept/Reject, proposer gets waiting + Cancel, others get a short
+    // notice via the snapshot event replay). Runs on every snapshot and after
+    // a reconnect, so a lost propose or reply can never leave anyone stuck.
+    this.gameController.syncTradeModalFromState?.();
   }
   
   /**

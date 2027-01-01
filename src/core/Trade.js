@@ -1,7 +1,23 @@
 // Trading System
 
-import { BOARD_SPACES } from './Board.js';
+import { BOARD_SPACES, SPACE_TYPES } from './Board.js';
 import eventBus from '../utils/EventBus.js';
+
+// Money / jail-card amounts must be whole numbers >= 0
+function isValidAmount(value) {
+  return Number.isInteger(value) && value >= 0;
+}
+
+// Property positions must be tradeable board spaces (owned by a player)
+function isTradeablePosition(position) {
+  if (!Number.isInteger(position) || position < 0 || position >= BOARD_SPACES.length) {
+    return false;
+  }
+  const type = BOARD_SPACES[position].type;
+  return type === SPACE_TYPES.PROPERTY ||
+         type === SPACE_TYPES.RAILROAD ||
+         type === SPACE_TYPES.UTILITY;
+}
 
 export class TradeOffer {
   constructor(fromPlayer, toPlayer) {
@@ -72,6 +88,41 @@ export class TradeOffer {
 
   // Validate the trade
   isValid(propertyManager) {
+    // Bankrupt players have nothing to trade
+    if (this.fromPlayer.isBankrupt || this.toPlayer.isBankrupt) {
+      return { valid: false, reason: 'Bankrupt players cannot trade' };
+    }
+
+    // Amounts must be whole, non-negative numbers
+    if (!isValidAmount(this.offering.money) || !isValidAmount(this.requesting.money)) {
+      return { valid: false, reason: 'Money amounts must be whole numbers of at least 0' };
+    }
+    if (!isValidAmount(this.offering.jailCards) || !isValidAmount(this.requesting.jailCards)) {
+      return { valid: false, reason: 'Jail card counts must be whole numbers of at least 0' };
+    }
+
+    // Property lists: valid positions, no duplicates within a side, and no
+    // property on both sides of the same trade
+    const seen = new Set();
+    for (const pos of this.offering.properties) {
+      if (!isTradeablePosition(pos)) {
+        return { valid: false, reason: 'Invalid property in offer' };
+      }
+      if (seen.has(pos)) {
+        return { valid: false, reason: `Duplicate property in offer: ${BOARD_SPACES[pos].name}` };
+      }
+      seen.add(pos);
+    }
+    for (const pos of this.requesting.properties) {
+      if (!isTradeablePosition(pos)) {
+        return { valid: false, reason: 'Invalid property in request' };
+      }
+      if (seen.has(pos)) {
+        return { valid: false, reason: `${BOARD_SPACES[pos].name} cannot be both offered and requested` };
+      }
+      seen.add(pos);
+    }
+
     // Check offering player can provide what they're offering
     if (this.offering.money > this.fromPlayer.money) {
       return { valid: false, reason: 'Insufficient funds to offer' };
@@ -85,8 +136,10 @@ export class TradeOffer {
       if (propertyManager.getOwner(pos) !== this.fromPlayer.id) {
         return { valid: false, reason: `You don't own ${BOARD_SPACES[pos].name}` };
       }
-      if (propertyManager.getHouses(pos) > 0) {
-        return { valid: false, reason: `Sell houses on ${BOARD_SPACES[pos].name} first` };
+      // A property can only be traded while NO property in its color group
+      // has buildings - not just the traded one itself
+      if (propertyManager.groupHasBuildings(pos)) {
+        return { valid: false, reason: `Sell houses on ${BOARD_SPACES[pos].name}'s color group first` };
       }
     }
 
@@ -103,8 +156,8 @@ export class TradeOffer {
       if (propertyManager.getOwner(pos) !== this.toPlayer.id) {
         return { valid: false, reason: `Other player doesn't own ${BOARD_SPACES[pos].name}` };
       }
-      if (propertyManager.getHouses(pos) > 0) {
-        return { valid: false, reason: `Sell houses on ${BOARD_SPACES[pos].name} first` };
+      if (propertyManager.groupHasBuildings(pos)) {
+        return { valid: false, reason: `Sell houses on ${BOARD_SPACES[pos].name}'s color group first` };
       }
     }
 
@@ -222,7 +275,13 @@ export class TradeManager {
 
   // Execute the trade (transfer assets)
   executeTrade() {
-    const trade = this.currentTrade;
+    this.executeTradeOffer(this.currentTrade);
+  }
+
+  // Transfer the assets of any TradeOffer. Shared by the single-player
+  // TradeManager flow and the host-authoritative online trade execution.
+  executeTradeOffer(trade) {
+    if (!trade) return;
     const from = trade.fromPlayer;
     const to = trade.toPlayer;
     const pm = this.gameState.propertyManager;
@@ -237,7 +296,8 @@ export class TradeManager {
       from.addMoney(trade.requesting.money);
     }
 
-    // Transfer properties
+    // Transfer properties (a mortgaged property stays mortgaged - only the
+    // owner changes)
     trade.offering.properties.forEach(pos => {
       pm.setOwner(pos, to.id);
       from.removeProperty(pos);
@@ -249,13 +309,15 @@ export class TradeManager {
       from.addProperty(pos);
     });
 
-    // Transfer jail cards
+    // Transfer jail cards. removeGetOutOfJailCard only decrements the count:
+    // useGetOutOfJailCard would also release the giver from jail, which must
+    // not happen just because they traded a card away.
     for (let i = 0; i < trade.offering.jailCards; i++) {
-      from.useGetOutOfJailCard();
+      from.removeGetOutOfJailCard();
       to.addGetOutOfJailCard();
     }
     for (let i = 0; i < trade.requesting.jailCards; i++) {
-      to.useGetOutOfJailCard();
+      to.removeGetOutOfJailCard();
       from.addGetOutOfJailCard();
     }
 
@@ -267,6 +329,27 @@ export class TradeManager {
     const properties = this.gameState.propertyManager.getPlayerProperties(playerId);
     return properties.filter(prop => prop.houses === 0 && !prop.mortgaged);
   }
+}
+
+/**
+ * Rebuild a TradeOffer from a plain (network-safe) payload so the host can
+ * validate and execute a trade that arrived over realtime. The payload only
+ * ever carries seat indexes and numbers - never Player objects.
+ * @param {Player} fromPlayer proposing seat's player object
+ * @param {Player} toPlayer responding seat's player object
+ * @param {{offering?: Object, requesting?: Object}} payload
+ * @returns {TradeOffer}
+ */
+export function tradeOfferFromPayload(fromPlayer, toPlayer, payload = {}) {
+  const offer = new TradeOffer(fromPlayer, toPlayer);
+  const side = (raw) => ({
+    properties: Array.isArray(raw?.properties) ? [...raw.properties] : [],
+    money: raw?.money ?? 0,
+    jailCards: raw?.jailCards ?? 0
+  });
+  offer.offering = side(payload.offering);
+  offer.requesting = side(payload.requesting);
+  return offer;
 }
 
 export default TradeManager;

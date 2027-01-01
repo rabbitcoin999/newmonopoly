@@ -30,8 +30,9 @@ export function restoredSeatType(playerIndex, localPlayerIndex) {
 /**
  * Which blocking decision is waiting for the local human, if any.
  * Used by clients to disable Roll Dice while a buy/auction/debt/jail prompt
- * is still waiting for an answer.
- * @returns {'buy'|'auction'|'debt'|'jail'|null}
+ * is still waiting for an answer, and while the local player's own trade
+ * offer is waiting for a response (they may not roll or end the turn).
+ * @returns {'buy'|'auction'|'debt'|'jail'|'trade'|null}
  */
 export function getPendingDecisionForLocal(gameState, localPlayerIndex) {
   if (!gameState || localPlayerIndex === null || localPlayerIndex === undefined) return null;
@@ -52,6 +53,12 @@ export function getPendingDecisionForLocal(gameState, localPlayerIndex) {
     const property = gameState.propertyManager?.getProperty(local.position);
     const space = BOARD_SPACES[local.position];
     if (property && property.owner == null && space?.price) return 'buy';
+  }
+
+  // While this player's own trade offer is on the table they cannot roll or
+  // end the turn (the host blocks both actions too)
+  if (gameState.pendingTrade && gameState.pendingTrade.fromPlayer === local.id) {
+    return 'trade';
   }
 
   if (gameState.turnPhase === TURN_PHASES.AUCTION && gameState.auction?.isActive) {
@@ -175,6 +182,18 @@ export function resolveSnapshotEvent(gameState, record) {
       player: data.player,
       creditor: data.creditor
     });
+  }
+
+  // Trade notices: display-only toasts (the actionable UI is rebuilt from the
+  // snapshot's pendingTrade, so these are safe to show to everyone once)
+  if (record.event === 'trade:proposed' || record.event === 'trade:resolved') {
+    const from = gameState.players.find(p => p.id === data.from) || null;
+    const to = gameState.players.find(p => p.id === data.to) || null;
+    if (!from || !to) return null;
+    return {
+      event: record.event,
+      data: { fromName: from.name, toName: to.name, result: data.result || null }
+    };
   }
 
   return null;

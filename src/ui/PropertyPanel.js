@@ -85,6 +85,18 @@ export class PropertyPanel {
     this.gameState = gameState;
   }
 
+  /**
+   * Online games allow one pending trade at a time - grey the Trade button
+   * out while an offer is waiting for a response.
+   * @param {boolean} blocked
+   */
+  setTradeBlocked(blocked) {
+    if (this.tradeBtn) {
+      this.tradeBtn.disabled = blocked;
+      this.tradeBtn.title = blocked ? 'Another trade is waiting for a response' : '';
+    }
+  }
+
   update() {
     if (!this.currentPlayer || !this.gameState) return;
 
