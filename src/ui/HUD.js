@@ -42,6 +42,13 @@ export class HUD {
       this.showMessage(`💀 ${data.player.name} is bankrupt!${to}`, 4000);
     });
 
+    // Trading moves money without player:moneyChanged events - refresh the
+    // money displays when a trade's assets change hands
+    eventBus.on('trade:executed', () => {
+      this.updateCurrentPlayerDisplay();
+      this.renderAllPlayers();
+    });
+
     // Trade notices (host emits these locally; clients replay them from the
     // snapshot event log). Players directly involved get the trade modal too.
     eventBus.on('trade:proposed', (data) => {
