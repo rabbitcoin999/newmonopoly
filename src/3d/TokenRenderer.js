@@ -238,6 +238,12 @@ export class TokenRenderer {
     });
   }
 
+  // True while at least one token walk is on screen (host roll or client
+  // replay) - used to hold popups until the movement is visible
+  hasActiveAnimations() {
+    return this.animations.size > 0;
+  }
+
   // Remove a token (when player goes bankrupt)
   removeToken(playerId) {
     const token = this.tokens.get(playerId);

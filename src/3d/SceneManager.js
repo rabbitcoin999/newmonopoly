@@ -8,9 +8,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import eventBus from '../utils/EventBus.js';
 import { getQuality } from './GraphicsQuality.js';
-import { ChaseCam, CAMERA_MODES } from './ChaseCam.js';
-
-const DEFAULT_CAMERA = { x: 0, y: 11, z: 7.8 };
+import { ChaseCam, CAMERA_MODES, DEFAULT_CAMERA_POSITION, DEFAULT_CAMERA_TARGET } from './ChaseCam.js';
 
 export class SceneManager {
   constructor(canvas) {
@@ -44,7 +42,7 @@ export class SceneManager {
     // Create camera
     const aspect = window.innerWidth / window.innerHeight;
     this.camera = new THREE.PerspectiveCamera(60, aspect, 0.1, 200);
-    this.camera.position.set(DEFAULT_CAMERA.x, DEFAULT_CAMERA.y, DEFAULT_CAMERA.z);
+    this.camera.position.copy(DEFAULT_CAMERA_POSITION);
     this.camera.lookAt(0, 0, 0);
 
     // Create renderer (created once so MSAA/context stays stable across
@@ -275,8 +273,8 @@ export class SceneManager {
   // Reset camera to default view
   resetCamera() {
     this.setCameraMode(CAMERA_MODES.FREE);
-    this.camera.position.set(DEFAULT_CAMERA.x, DEFAULT_CAMERA.y, DEFAULT_CAMERA.z);
-    this.controls.target.set(0, 0.15, 0.2);
+    this.camera.position.copy(DEFAULT_CAMERA_POSITION);
+    this.controls.target.copy(DEFAULT_CAMERA_TARGET);
     this.controls.update();
   }
 
@@ -285,6 +283,11 @@ export class SceneManager {
   /** Register the callback returning the token mesh to follow (or null). */
   setChaseTargetProvider(provider) {
     this.chaseCam?.setTargetProvider(provider);
+  }
+
+  /** Register the callback returning the dice framing point (or null). */
+  setDiceFocusProvider(provider) {
+    this.chaseCam?.setDiceFocusProvider(provider);
   }
 
   getCameraMode() {

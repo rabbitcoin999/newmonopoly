@@ -20,15 +20,8 @@ export class PropertyPopup {
   }
 
   setupEventListeners() {
-    // Show popup when landing on unowned property
-    eventBus.on('property:unowned', (data) => {
-      // Only the human at this browser buys for themselves; a remote player's
-      // decision happens on their own screen
-      if (data.player.isHuman()) {
-        this.show(data.space.position, data.player);
-      }
-    });
-
+    // NOTE: the show call for 'property:unowned' lives in GameController so
+    // the popup can be held until the dice/token animation is visible.
     // Hide on purchase or decline
     eventBus.on('property:bought', () => this.hide());
     eventBus.on('property:declined', () => this.hide());

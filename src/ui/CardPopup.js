@@ -33,8 +33,9 @@ export class CardPopup {
   }
 
   setupEventListeners() {
-    eventBus.on('card:drawn', (data) => this.showCard(data));
-    
+    // NOTE: the show call for 'card:drawn' lives in GameController so the
+    // popup can be held until the dice/token animation is visible.
+
     this.okBtn.addEventListener('click', () => this.hide());
   }
 

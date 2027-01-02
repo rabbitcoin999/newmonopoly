@@ -42,8 +42,10 @@ export class CameraSettings {
       });
     });
 
-    // C toggles between free and chase (never while typing in a field)
+    // C toggles between free and chase. Never while typing in a field, never
+    // with modifiers (Ctrl+C / Cmd+C are copy), never on key auto-repeat.
     document.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
       if (e.target?.matches?.('input, select, textarea')) return;
       if (e.key === 'c' || e.key === 'C') {
         const next = getPreferredCameraMode() === CAMERA_MODES.CHASE
