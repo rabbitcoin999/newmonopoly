@@ -35,6 +35,7 @@ import {
   closeTimerAnsweredDialogs,
   shouldArmTurnTimer
 } from './turnTimer.js';
+import { isValidReaction, canSendReaction } from '../utils/Reactions.js';
 import eventBus from '../utils/EventBus.js';
 import { delay, formatMoney } from '../utils/Helpers.js';
 import { HostWatcher } from '../network/HostWatcher.js';
@@ -93,6 +94,8 @@ export class GameController {
     // Clients: last received timer snapshot + when it arrived (monotonic
     // performance.now()), so the countdown can tick locally between snapshots
     this.turnTimerReceived = null;
+    // Quick reactions: monotonic timestamp of this browser's last send
+    this.lastReactionSentAt = null;
 
     // Client-side watch for the host disappearing (no host migration)
     this.hostWatcher = null;
@@ -225,6 +228,11 @@ export class GameController {
     eventBus.on('property:unowned', (data) => {
       if (!data?.player?.isAI()) this.ensureTurnTimerMinimum();
     });
+
+    // Quick reactions (online games): the local picker asks to send a fixed
+    // emoji; incoming reactions from any player are display-only bursts.
+    eventBus.on('ui:reaction', (data) => this.handleUIReaction(data?.emoji));
+    eventBus.on('multiplayer:reaction', (data) => this.showIncomingReaction(data));
     
     // Save / load
     eventBus.on('ui:showLoadModal', () => this.openLoadModal());
@@ -1108,6 +1116,45 @@ export class GameController {
       snapshot = { seconds: 0, running: false, secondsLeft: null };
     }
     eventBus.emit('turnTimer:tick', snapshot);
+  }
+
+  // === Quick reactions (online games, broadcast-only) ===
+
+  /**
+   * The local player picked an emoji: send it over the realtime channel
+   * (no database writes) and echo it on this screen immediately - Supabase
+   * does not deliver the sender's own broadcast back. Rate limited to one
+   * reaction every 3 seconds.
+   * @param {string} emoji one of REACTION_EMOJIS
+   */
+  handleUIReaction(emoji) {
+    if (!this.isMultiplayer || !this.realtimeSync) return;
+    if (!isValidReaction(emoji)) return; // no free text, ever
+    const now = performance.now();
+    if (!canSendReaction(now, this.lastReactionSentAt)) return;
+    this.lastReactionSentAt = now;
+
+    if (this.realtimeSync.sendReaction(emoji)) {
+      const me = this.localPlayerIndex == null
+        ? null
+        : this.gameState?.players[this.localPlayerIndex];
+      if (me) this.hud.showReaction(me.id, emoji);
+    }
+  }
+
+  /**
+   * Another player's reaction arrived on the channel: resolve their seat
+   * from the network player id and show the bubble for 3 seconds. Anything
+   * that is not one of the six fixed emojis is dropped.
+   * @param {{playerId?: string, emoji?: string}} payload
+   */
+  showIncomingReaction(payload) {
+    if (!this.isMultiplayer || !this.gameState) return;
+    const emoji = payload?.emoji;
+    if (!isValidReaction(emoji)) return;
+    const player = this.gameState.players.find(p => p.networkPlayerId === payload.playerId);
+    if (!player) return;
+    this.hud.showReaction(player.id, emoji);
   }
 
   handleJailTurn(player) {

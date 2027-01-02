@@ -2,6 +2,7 @@
 
 import { TOKENS, DICE_FACES, getPlayerColor, TURN_PHASES, FAST_MODE } from '../utils/Constants.js';
 import { formatMoney } from '../utils/Helpers.js';
+import { isValidReaction, canSendReaction, REACTION_COOLDOWN_MS, REACTION_DISPLAY_MS } from '../utils/Reactions.js';
 import eventBus from '../utils/EventBus.js';
 
 export class HUD {
@@ -16,14 +17,23 @@ export class HUD {
     this.actionButtons = document.getElementById('action-buttons');
     this.messageDisplay = document.getElementById('message-display');
     this.messageText = document.getElementById('message-text');
-    
+    this.reactionButton = document.getElementById('reaction-btn');
+    this.reactionPopover = document.getElementById('reaction-popover');
+
     this.currentPlayer = null;
     this.players = [];
     this.isMultiplayer = false;
     this.fastMode = false;
     this.connectionStatuses = new Map(); // playerId -> status
-    
+
+    // Quick reactions (online games): seat id -> { emoji, timer }
+    this.reactions = new Map();
+    this.reactionDisplayMs = REACTION_DISPLAY_MS;
+    this.reactionCooldownMs = REACTION_COOLDOWN_MS;
+    this.lastReactionSentAt = null;
+
     this.setupEventListeners();
+    this.setupReactions();
   }
 
   setupEventListeners() {
@@ -134,6 +144,78 @@ export class HUD {
     this.turnTimerEl.classList.toggle('low', snapshot.running && left <= 10);
   }
 
+  // === Quick reactions (online games) ===
+
+  /** Wire the 😀 button and the fixed 6-emoji popover. */
+  setupReactions() {
+    if (!this.reactionButton || !this.reactionPopover) return;
+
+    this.reactionButton.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.reactionButton.disabled) return;
+      this.reactionPopover.classList.toggle('hidden');
+    });
+
+    // Clicking anywhere else closes the picker (same pattern as the
+    // graphics/camera/sound popovers)
+    document.addEventListener('click', (e) => {
+      if (!this.reactionPopover.classList.contains('hidden') &&
+          !this.reactionPopover.contains(e.target) && e.target !== this.reactionButton) {
+        this.reactionPopover.classList.add('hidden');
+      }
+    });
+
+    this.reactionPopover.querySelectorAll('.reaction-option').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const emoji = btn.dataset.emoji;
+        this.reactionPopover.classList.add('hidden');
+        if (!isValidReaction(emoji)) return; // no free text, ever
+        const now = performance.now();
+        if (!canSendReaction(now, this.lastReactionSentAt, this.reactionCooldownMs)) return;
+        this.lastReactionSentAt = now;
+        this.applyReactionCooldown();
+        eventBus.emit('ui:reaction', { emoji });
+      });
+    });
+  }
+
+  /** Visual cooldown: the picker button is greyed out until sending is allowed again. */
+  applyReactionCooldown() {
+    if (!this.reactionButton) return;
+    this.reactionButton.disabled = true;
+    clearTimeout(this.reactionCooldownTimer);
+    this.reactionCooldownTimer = setTimeout(() => {
+      this.reactionButton.disabled = false;
+    }, this.reactionCooldownMs);
+  }
+
+  /**
+   * Show a reaction bubble next to a player's name for 3 seconds. Display
+   * only - and only the six fixed emojis are ever rendered (no free text).
+   * @param {number} playerId seat id
+   * @param {string} emoji
+   */
+  showReaction(playerId, emoji) {
+    if (!isValidReaction(emoji)) return;
+    const existing = this.reactions.get(playerId);
+    if (existing) clearTimeout(existing.timer);
+
+    const entry = { emoji };
+    entry.timer = setTimeout(() => this.expireReaction(playerId, entry), this.reactionDisplayMs);
+    this.reactions.set(playerId, entry);
+    this.renderAllPlayers();
+  }
+
+  /**
+   * Expire a reaction bubble when its display window ends. A newer reaction
+   * (which replaced the entry meanwhile) is left alone.
+   */
+  expireReaction(playerId, entry) {
+    if (this.reactions.get(playerId) !== entry) return;
+    this.reactions.delete(playerId);
+    this.renderAllPlayers();
+  }
+
   onGameStarted(data) {
     this.players = data.players;
     this.isMultiplayer = data.isMultiplayer || false;
@@ -242,6 +324,9 @@ export class HUD {
         connectionIndicator = `<span class="connection-status ${connStatus}" title="${connStatus}"></span>`;
       }
       
+      // Quick reaction bubble next to the name (3s, display only)
+      const reaction = this.reactions.get(player.id);
+
       return `
         <div class="player-row ${statusClass}">
           <span class="name">
@@ -249,6 +334,7 @@ export class HUD {
             <span>${tokenInfo ? tokenInfo.emoji : '?'}</span>
             ${player.name}
           </span>
+          ${reaction ? `<span class="player-reaction" title="Reaction">${reaction.emoji}</span>` : ''}
           ${connectionIndicator}
           <span class="money">${player.isBankrupt ? 'Bankrupt' : formatMoney(player.money)}</span>
         </div>
@@ -265,6 +351,9 @@ export class HUD {
       // Update players with network player IDs
       this.players = players;
     }
+    // Quick reactions are an online-game feature only
+    this.reactionButton?.classList.toggle('hidden', !isMultiplayer);
+    if (!isMultiplayer) this.reactionPopover?.classList.add('hidden');
     this.renderAllPlayers();
   }
 

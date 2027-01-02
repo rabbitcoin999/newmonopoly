@@ -2,6 +2,7 @@
 import { supabase, getPlayerId } from './SupabaseClient.js';
 import EventBus from '../utils/EventBus.js';
 import { isPresenceOnline, getOnlinePresenceIds } from './multiplayerState.js';
+import { isValidReaction } from '../utils/Reactions.js';
 
 /**
  * RealtimeSync manages the Supabase Realtime channel for a game room.
@@ -114,6 +115,13 @@ export class RealtimeSync {
     // Player list updates (for waiting room)
     this.channel.on('broadcast', { event: 'players_updated' }, ({ payload }) => {
       EventBus.emit('multiplayer:playersUpdated', payload);
+    });
+
+    // Quick reactions (display-only bursts, no database writes). Every
+    // screen receives every other player's reaction; the sender shows its
+    // own locally (Supabase does not echo broadcasts back by default).
+    this.channel.on('broadcast', { event: 'reaction' }, ({ payload }) => {
+      EventBus.emit('multiplayer:reaction', payload || {});
     });
 
     // Subscribe to channel
@@ -247,7 +255,7 @@ export class RealtimeSync {
    */
   broadcastPlayersUpdated(players) {
     if (!this.channel) return;
-    
+
     this.channel.send({
       type: 'broadcast',
       event: 'players_updated',
@@ -256,6 +264,29 @@ export class RealtimeSync {
         timestamp: Date.now()
       }
     });
+  }
+
+  /**
+   * Send a quick reaction (fixed emoji set) to the room channel. Pure
+   * broadcast: nothing is written to the database, and only emojis from the
+   * fixed REACTION_EMOJIS list ever go over the wire (no free text).
+   * @param {string} emoji one of REACTION_EMOJIS
+   * @returns {boolean} true when the reaction was sent
+   */
+  sendReaction(emoji) {
+    if (!this.channel) return false;
+    if (!isValidReaction(emoji)) return false;
+
+    this.channel.send({
+      type: 'broadcast',
+      event: 'reaction',
+      payload: {
+        playerId: this.playerId,
+        emoji,
+        timestamp: Date.now()
+      }
+    });
+    return true;
   }
 
   /**

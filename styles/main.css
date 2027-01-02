@@ -2129,6 +2129,53 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   animation: pulse-red 1s infinite;
 }
 
+/* Quick reactions picker (online games) - same pattern as the other popovers */
+.reaction-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  background: rgba(20, 20, 25, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 8px;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 6px;
+  z-index: 100;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+
+.reaction-option {
+  font-size: 1.4rem;
+  line-height: 1;
+  padding: 6px 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s, transform 0.15s;
+}
+
+.reaction-option:hover {
+  background: rgba(255, 255, 255, 0.2);
+  transform: scale(1.15);
+}
+
+/* Reaction bubble next to a player's name (3 seconds) */
+.player-reaction {
+  font-size: 1rem;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.12);
+  animation: reaction-pop 0.25s ease-out;
+}
+
+@keyframes reaction-pop {
+  from { transform: scale(0.3); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+
 /* Players Waiting List */
 .players-waiting-list {
   margin: 20px 0;

@@ -225,9 +225,18 @@
           <div class="hud-tools">
             <button id="properties-btn" class="save-game-btn" title="My Properties (P)">🏠</button>
             <button id="save-game-btn" class="save-game-btn" title="Save Game">💾</button>
+            <button id="reaction-btn" class="save-game-btn hidden" title="Quick reactions">😀</button>
             <button id="sound-btn" class="save-game-btn" title="Sound Settings">🔊</button>
             <button id="graphics-btn" class="save-game-btn" title="Graphics Settings">⚙️</button>
             <button id="camera-btn" class="save-game-btn" title="Camera: Free (C)">🎥</button>
+          </div>
+          <div id="reaction-popover" class="reaction-popover hidden" role="menu" aria-label="Quick reactions">
+            <button class="reaction-option" data-emoji="😂" aria-label="Laughing emoji">😂</button>
+            <button class="reaction-option" data-emoji="😭" aria-label="Crying emoji">😭</button>
+            <button class="reaction-option" data-emoji="🤝" aria-label="Handshake emoji">🤝</button>
+            <button class="reaction-option" data-emoji="😎" aria-label="Cool emoji">😎</button>
+            <button class="reaction-option" data-emoji="😡" aria-label="Angry emoji">😡</button>
+            <button class="reaction-option" data-emoji="🎉" aria-label="Party emoji">🎉</button>
           </div>
           <div id="camera-popover" class="graphics-popover hidden">
             <div class="graphics-title">Camera</div>
