@@ -310,10 +310,16 @@ export class GameState {
     } else if (propertyData.owner !== player.id) {
       // Owned by another player - pay rent
       if (!propertyData.mortgaged) {
-        const rent = this.propertyManager.calculateRent(
-          space.position, 
-          this.lastDiceRoll?.total || 0
-        );
+        const diceTotal = this.lastDiceRoll?.total || 0;
+        let rent = this.propertyManager.calculateRent(space.position, diceTotal);
+
+        // Chance card modifiers from "Advance to nearest Railroad/Utility"
+        if (this.pendingCardRent === 'railroad2x' && space.type === SPACE_TYPES.RAILROAD) {
+          rent *= 2; // pay owner twice the rental
+        } else if (this.pendingCardRent === 'utility10x' && space.type === SPACE_TYPES.UTILITY) {
+          rent = diceTotal * 10; // 10x the dice, even with a single utility
+        }
+
         this.payRent(player, propertyData.owner, rent, space);
       }
       this.turnPhase = TURN_PHASES.POST_ROLL;
@@ -321,6 +327,10 @@ export class GameState {
       // Own property - nothing to do
       this.turnPhase = TURN_PHASES.POST_ROLL;
     }
+
+    // The modifier belongs to this landing only - never let it leak into a
+    // later turn (paid, unowned or own: every path lands here)
+    this.pendingCardRent = null;
   }
 
   // Pay rent to another player
@@ -586,6 +596,10 @@ export class GameState {
     });
 
     this.handleLanding(player);
+
+    // Belt and suspenders: the rent modifier never outlives the card's own
+    // landing, whatever the landing resolved to.
+    this.pendingCardRent = null;
   }
 
   // Execute relative move card (go back X spaces)

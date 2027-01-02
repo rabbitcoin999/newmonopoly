@@ -2268,3 +2268,39 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
     width: 100%;
   }
 }
+
+/* ===== Pre-game screens: consistent widths and alignment ===== */
+@media (min-width: 900px) {
+  #setup-screen .setup-container { max-width: 760px; }
+}
+
+#setup-screen #start-game,
+#setup-screen #online-multiplayer-btn,
+#setup-screen .continue-btn,
+#create-room-btn,
+#join-room-btn {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+#multiplayer-screen .multiplayer-tabs { flex-direction: row; }
+#multiplayer-screen .tab-btn { flex: 1 1 0; min-width: 0; padding-left: 4px; padding-right: 4px; white-space: nowrap; }
+
+@media (max-width: 480px) {
+  #multiplayer-screen h1,
+  #waiting-room-screen h1 { font-size: 1.6rem; }
+  #multiplayer-screen .tab-btn { font-size: 0.85rem; }
+}
+
+/* Two-column player list: keep the name readable by sizing the two selects */
+@media (min-width: 700px) {
+  #setup-screen .player-slot input { flex: 1 1 0; min-width: 0; }
+  #setup-screen .player-slot select { flex: 0 0 102px; width: 102px; min-width: 0; padding-left: 4px; padding-right: 2px; }
+}
+
+@media (max-width: 380px) {
+  #multiplayer-screen .tab-btn { font-size: 0.78rem; }
+}
