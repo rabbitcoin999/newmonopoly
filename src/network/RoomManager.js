@@ -516,6 +516,41 @@ export async function getPublicRooms() {
 }
 
 /**
+ * Look up a room by its invite code without touching any game state: invite
+ * links use it to tell a recipient up front whether the room can be joined.
+ * @param {string} roomCode - 6-character room code
+ * @param {Object} [deps]
+ * @returns {Promise<{exists: boolean, status?: string, playerCount?: number,
+ *   maxPlayers?: number, alreadyInRoom?: boolean}>}
+ */
+export async function getRoomStatusByCode(roomCode, deps = {}) {
+  const client = resolveClient(deps);
+  const playerId = resolvePlayerId(deps);
+
+  const { data: room, error } = await client
+    .from('rooms')
+    .select('id, code, status, max_players, room_players(player_id)')
+    .eq('code', String(roomCode).toUpperCase())
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to check room: ${error.message}`);
+  }
+  if (!room) {
+    return { exists: false };
+  }
+
+  const seats = Array.isArray(room.room_players) ? room.room_players : [];
+  return {
+    exists: true,
+    status: room.status,
+    playerCount: seats.length,
+    maxPlayers: room.max_players,
+    alreadyInRoom: seats.some(seat => seat?.player_id === playerId)
+  };
+}
+
+/**
  * Get room details with players
  * @param {string} roomId - Room UUID
  * @returns {Promise<{room: Object, players: Object[]}>}
@@ -682,6 +717,7 @@ export default {
   getPublicRooms,
   getRoomDetails,
   getRoomRecoveryState,
+  getRoomStatusByCode,
   addAIPlayer,
   removeAIPlayer,
   updateRoomStatus,

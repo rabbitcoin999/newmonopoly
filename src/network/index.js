@@ -7,15 +7,16 @@ export { HostController } from './HostController.js';
 export { ClientController } from './ClientController.js';
 
 // Re-export room operations
-export { 
-  createRoom, 
-  joinRoom, 
-  leaveRoom, 
+export {
+  createRoom,
+  joinRoom,
+  leaveRoom,
   syncRoomRosterForStart,
   removeDisconnectedLobbyPlayer,
-  getPublicRooms, 
+  getPublicRooms,
   getRoomDetails,
   getRoomRecoveryState,
+  getRoomStatusByCode,
   addAIPlayer,
   removeAIPlayer,
   updateRoomStatus,
