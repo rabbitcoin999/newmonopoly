@@ -123,6 +123,9 @@ export class GameController {
       this.hud?.showMessage(roundEventAnnouncement(data?.type), 4000);
       this.syncRoundEventDisplay();
     });
+    // The badge must disappear as soon as the event's round is over - re-sync
+    // on every turn start (covers local games, which have no snapshot hooks)
+    eventBus.on('turn:started', () => this.syncRoundEventDisplay());
     
     // Listen for UI actions
     eventBus.on('ui:buyProperty', (data) => this.handleBuyProperty(data.position));
@@ -580,12 +583,15 @@ export class GameController {
 
   /**
    * Announce the active random round event in the HUD (or hide the badge
-   * when none is running). Derived from state, so it survives reconnection.
+   * when none is running). Derived from state with the SAME gate the effects
+   * use (Fast Mode on, option on, event's round === current round), so the
+   * badge can never outlive its round.
    */
   syncRoundEventDisplay() {
-    if (!this.gameState) return;
     const gs = this.gameState;
-    const active = gs.fastMode && gs.randomEvents ? gs.activeRoundEvent : null;
+    if (!gs) return;
+    const event = gs.activeRoundEvent;
+    const active = event && gs.isRoundEventActive(event.type) ? event : null;
     eventBus.emit('roundEvent:update', active ? { type: active.type } : null);
   }
 

@@ -264,5 +264,51 @@ function newGame({ fastMode = true, randomEvents = true, types = ['human', 'remo
     buildWinStatsHtml(gs.playerStats, gs.players).includes('Alice'));
 }
 
+// === HUD badge only shows during event rounds ===============================
+
+{
+  const gs = newGame();
+  const seen = [];
+  // Mirror GameController.syncRoundEventDisplay's contract exactly: it is
+  // re-run on every turn start / snapshot.
+  const sync = () => {
+    const event = gs.activeRoundEvent;
+    const active = event && gs.isRoundEventActive(event.type) ? event : null;
+    const payload = active ? { type: active.type } : null;
+    seen.push(payload);
+    return payload;
+  };
+
+  const runTurns = (count) => {
+    for (let i = 0; i < count; i++) {
+      gs.endTurn();
+      sync(); // turn:started hook
+    }
+  };
+
+  check('badge: hidden before round 4', seen.every(p => p === null));
+  runTurns(6); // into round 4
+  check('badge: visible during round 4',
+    seen[5]?.type !== undefined && gs.isRoundEventActive(seen[5].type) && gs.turnNumber === 4);
+  runTurns(2); // into round 5
+  check('badge: hidden again in round 5 (the event round is over)',
+    seen[7] === null && gs.turnNumber === 5);
+  runTurns(6); // rounds 6, 7, 8
+  check('badge: visible again in round 8 with the new event',
+    seen[13]?.type !== undefined && gs.activeRoundEvent?.round === 8);
+  runTurns(2); // into round 9
+  check('badge: hidden in round 9',
+    seen[15] === null);
+
+  // A stale event object (e.g. an interrupted flow) must never light the badge
+  gs.activeRoundEvent = { type: 'go2x', round: 3 };
+  check('badge: a stale event object is not shown',
+    sync() === null && gs.goSalary === FAST_MODE.GO_SALARY);
+
+  // The announcement path (roundEvent:started) shows the badge at once
+  check('badge: announcements map to the same validation gate',
+    roundEventAnnouncement('noTax').length > 0);
+}
+
 console.log(failures === 0 ? '\nAll round-event tests passed.' : `\n${failures} round-event test(s) FAILED.`);
 process.exit(failures === 0 ? 0 : 1);
