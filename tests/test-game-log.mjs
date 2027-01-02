@@ -11,6 +11,7 @@ import {
   isNarrowViewport,
   gameLogDefaultOpen
 } from '../src/core/gameLog.js';
+import { GameLog } from '../src/ui/GameLog.js';
 import { GAME_PHASES, TURN_PHASES } from '../src/utils/Constants.js';
 
 let failures = 0;
@@ -202,6 +203,175 @@ const lastRecord = (gs) => gs.recentEvents[gs.recentEvents.length - 1];
   check('log: desktop is not narrow', isNarrowViewport(601) === false && isNarrowViewport(1280) === false);
   check('log: the log starts closed on phones and open on desktop',
     gameLogDefaultOpen(360) === false && gameLogDefaultOpen(1280) === true);
+}
+
+// === Draggable window =======================================================
+
+function makeFakeElement(id, initialClasses = []) {
+  const classes = new Set(initialClasses);
+  const el = {
+    id,
+    textContent: '',
+    innerHTML: '',
+    className: '',
+    disabled: false,
+    parentNode: null,
+    children: [],
+    style: {},
+    offsetWidth: 300,
+    offsetHeight: 200,
+    rect: { left: 12, top: 400, width: 300, height: 200 },
+    classList: {
+      add: (...cls) => cls.forEach(c => classes.add(c)),
+      remove: (...cls) => cls.forEach(c => classes.delete(c)),
+      toggle: (cls, force) => {
+        const want = force === undefined ? !classes.has(cls) : !!force;
+        if (want) classes.add(cls); else classes.delete(cls);
+        return want;
+      },
+      contains: cls => classes.has(cls)
+    },
+    handlers: {},
+    attrs: {},
+    setAttribute(name, value) { this.attrs[name] = String(value); },
+    getAttribute(name) { return this.attrs[name] ?? null; },
+    addEventListener(type, fn) { this.handlers[type] = fn; },
+    removeEventListener() {},
+    querySelectorAll() { return []; },
+    querySelector(selector) {
+      const wanted = String(selector).replace('.', '');
+      return this.children.find(child =>
+        String(child.className).split(' ').includes(wanted) ||
+        (child.classes ? child.classes.has(wanted) : false)) || null;
+    },
+    contains() { return false; },
+    closest(selector) {
+      let node = this;
+      while (node) {
+        if (String(node.id) === String(selector).replace('#', '')) return node;
+        node = node.parentNode;
+      }
+      return null;
+    },
+    appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+    getBoundingClientRect() { return { ...this.rect }; },
+    classes
+  };
+  return el;
+}
+
+function createGameLogUi({ innerWidth = 1280, screenRect = { left: 0, top: 0, width: 1280, height: 720 } } = {}) {
+  const panel = makeFakeElement('game-log-panel', ['game-log-panel', 'hidden']);
+  const header = makeFakeElement('header', ['game-log-header']);
+  const closeBtn = makeFakeElement('game-log-close', ['game-log-close']);
+  header.appendChild(makeFakeElement('title', ['game-log-title']));
+  header.appendChild(closeBtn);
+  panel.appendChild(header);
+  panel.appendChild(makeFakeElement('game-log-list', ['game-log-list']));
+  const toggleButton = makeFakeElement('game-log-btn', ['save-game-btn']);
+
+  const parentRect = { ...screenRect };
+  panel.offsetParent = {
+    getBoundingClientRect: () => ({ ...parentRect })
+  };
+
+  const windowHandlers = {};
+  const fakeWindow = {
+    innerWidth,
+    addEventListener: (type, fn) => { windowHandlers[type] = fn; },
+    removeEventListener: (type) => { delete windowHandlers[type]; }
+  };
+
+  const previousWindow = globalThis.window;
+  const previousDoc = globalThis.document;
+  globalThis.window = fakeWindow;
+  globalThis.document = {
+    getElementById: id => (id === 'game-log-btn' ? toggleButton : panel),
+    createElement: () => makeFakeElement('div'),
+    addEventListener() {},
+    body: { appendChild() {} }
+  };
+
+  const log = new GameLog(() => null);
+  return {
+    log, panel, header, closeBtn, toggleButton, windowHandlers, parentRect,
+    cleanup() {
+      globalThis.window = previousWindow;
+      globalThis.document = previousDoc;
+    }
+  };
+}
+
+{
+  const { log, panel, header, closeBtn, windowHandlers, cleanup } = createGameLogUi();
+  try {
+    check('drag: the log starts open on desktop and anchored by CSS',
+      log.isOpen === true && !panel.classes.has('hidden') &&
+      panel.style.left === undefined && panel.style.top === undefined);
+
+    // Grab the header (title area, not the close button)
+    header.handlers.pointerdown({
+      button: 0,
+      clientX: 20,
+      clientY: 450,
+      target: header.children[0],
+      preventDefault() {}
+    });
+    check('drag: grabbing switches to explicit top/left and freezes the size',
+      panel.style.width === '300px' && panel.style.right === 'auto' &&
+      panel.style.bottom === 'auto' && panel.style.left === '12px' &&
+      panel.style.top === '400px');
+
+    // Move far right and above the top edge: clamped inside the screen
+    windowHandlers.pointermove({ clientX: 5000, clientY: -500 });
+    check('drag: the window is clamped to the game screen',
+      panel.style.left === '980px' && panel.style.top === '0px');
+
+    // Release: the move/up listeners are removed (a late event can never
+    // move the window again)
+    windowHandlers.pointerup({});
+    check('drag: releasing the header removes the drag listeners',
+      windowHandlers.pointermove === undefined &&
+      windowHandlers.pointerup === undefined &&
+      windowHandlers.pointercancel === undefined &&
+      panel.style.left === '980px' && panel.style.top === '0px');
+
+    // Resize re-clamps a dragged window back on screen (the dragged position
+    // was left 980 / top 0; a 800px-wide screen clamps left to 500)
+    panel.offsetParent = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }) };
+    windowHandlers.resize();
+    check('drag: a resize re-clamps the dragged window',
+      panel.style.left === '500px' && panel.style.top === '0px');
+    check('drag: position survives close/reopen',
+      (log.setOpen(false), log.setOpen(true), panel.style.left === '500px' && panel.style.top === '0px'));
+
+    // The close button is not a handle
+    const fresh = createGameLogUi();
+    try {
+      fresh.header.handlers.pointerdown({
+        button: 0,
+        clientX: 20,
+        clientY: 450,
+        target: fresh.closeBtn,
+        preventDefault() {}
+      });
+      check('drag: the close button does not start a drag',
+        fresh.panel.style.width === undefined && fresh.panel.style.left === undefined);
+    } finally {
+      fresh.cleanup();
+    }
+
+    // Phones: still closed by default (dragging changes nothing about that)
+    const phone = createGameLogUi({ innerWidth: 360 });
+    try {
+      check('drag: phones still start with the log closed',
+        phone.log.isOpen === false && phone.panel.classes.has('hidden'));
+    } finally {
+      phone.cleanup();
+    }
+  } finally {
+    cleanup();
+  }
 }
 
 console.log(failures === 0 ? '\nAll game-log tests passed.' : `\n${failures} game-log test(s) FAILED.`);

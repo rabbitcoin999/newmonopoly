@@ -29,8 +29,12 @@ export class GameLog {
     this.closeButton = document.getElementById('game-log-close');
     this.isOpen = false;
     this.renderTimer = null;
+    // Drag state: last position once the user moved the panel (then the CSS
+    // anchor switches from bottom-left to explicit top/left)
+    this.position = null;
 
     this.setupUI();
+    this.setupDrag();
     this.setupEventListeners();
     // Default: closed on phones, open on desktop
     this.setOpen(gameLogDefaultOpen(window.innerWidth));
@@ -44,11 +48,84 @@ export class GameLog {
     this.closeButton?.addEventListener('click', () => this.setOpen(false));
   }
 
+  /** Drag the window by its header (pointer events cover mouse + touch). */
+  setupDrag() {
+    const header = this.panel?.querySelector('.game-log-header');
+    if (!header) return;
+
+    header.addEventListener('pointerdown', (e) => {
+      // The close button is not a handle
+      if (e.target?.closest?.('#game-log-close')) return;
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      this.startDrag(e);
+    });
+  }
+
+  startDrag(e) {
+    const panel = this.panel;
+    if (!panel) return;
+    const parent = panel.offsetParent || panel.parentElement;
+    if (!parent?.getBoundingClientRect) return;
+
+    const rect = panel.getBoundingClientRect();
+    const parentRect = parent.getBoundingClientRect();
+    // Freeze the current size and anchor: the CSS left+right / bottom pair
+    // must not fight the dragged position
+    panel.style.width = `${rect.width}px`;
+    panel.style.right = 'auto';
+    panel.style.bottom = 'auto';
+    const offsetX = e.clientX - rect.left;
+    const offsetY = e.clientY - rect.top;
+
+    // Keep the window fully inside the game screen
+    const clamp = (left, top) => ({
+      left: Math.min(Math.max(0, left), Math.max(0, parentRect.width - rect.width)),
+      top: Math.min(Math.max(0, top), Math.max(0, parentRect.height - rect.height))
+    });
+
+    const apply = (clientX, clientY) => {
+      const { left, top } = clamp(clientX - parentRect.left - offsetX, clientY - parentRect.top - offsetY);
+      panel.style.left = `${left}px`;
+      panel.style.top = `${top}px`;
+      this.position = { left, top };
+    };
+    apply(e.clientX, e.clientY);
+
+    const move = (ev) => apply(ev.clientX, ev.clientY);
+    const stop = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  }
+
+  /** Re-clamp a dragged window after a resize / orientation change. */
+  clampPosition() {
+    if (!this.position || !this.panel) return;
+    const parent = this.panel.offsetParent || this.panel.parentElement;
+    if (!parent?.getBoundingClientRect) return;
+    const parentRect = parent.getBoundingClientRect();
+    const width = this.panel.offsetWidth || 0;
+    const height = this.panel.offsetHeight || 0;
+    const left = Math.min(Math.max(0, this.position.left), Math.max(0, parentRect.width - width));
+    const top = Math.min(Math.max(0, this.position.top), Math.max(0, parentRect.height - height));
+    this.panel.style.left = `${left}px`;
+    this.panel.style.top = `${top}px`;
+    this.position = { left, top };
+  }
+
   setupEventListeners() {
     LOG_EVENTS.forEach(event => {
       eventBus.on(event, () => this.scheduleRender());
     });
-    window.addEventListener('resize', () => this.scheduleRender());
+    window.addEventListener('resize', () => {
+      this.scheduleRender();
+      this.clampPosition();
+    });
   }
 
   /** Collapse/expand. The panel is display:none when closed - it can never

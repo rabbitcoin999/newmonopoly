@@ -2292,6 +2292,9 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   font-weight: 700;
   color: #ddd;
   border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+  cursor: grab;              /* the header drags the window */
+  touch-action: none;        /* pointer drags, not scroll gestures */
+  user-select: none;
 }
 
 .game-log-close {
