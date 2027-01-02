@@ -324,17 +324,19 @@ export class HUD {
         connectionIndicator = `<span class="connection-status ${connStatus}" title="${connStatus}"></span>`;
       }
       
-      // Quick reaction bubble next to the name (3s, display only)
+      // Quick reaction: overlaid on the token icon (absolute, takes no
+      // layout space) so the name and money never shift, even on 360px phones
       const reaction = this.reactions.get(player.id);
 
       return `
         <div class="player-row ${statusClass}">
           <span class="name">
             <span class="player-color-dot" style="background:${color.css}" title="Player ${player.id + 1}"></span>
-            <span>${tokenInfo ? tokenInfo.emoji : '?'}</span>
+            <span class="player-token-anchor">
+              <span>${tokenInfo ? tokenInfo.emoji : '?'}</span>${reaction ? `<span class="player-reaction" title="Reaction">${reaction.emoji}</span>` : ''}
+            </span>
             ${player.name}
           </span>
-          ${reaction ? `<span class="player-reaction" title="Reaction">${reaction.emoji}</span>` : ''}
           ${connectionIndicator}
           <span class="money">${player.isBankrupt ? 'Bankrupt' : formatMoney(player.money)}</span>
         </div>

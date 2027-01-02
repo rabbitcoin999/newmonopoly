@@ -203,8 +203,14 @@ function createHud() {
 
     hud.showReaction(1, '😂');
     const html = els.get('all-players').innerHTML;
-    check('reactions: the emoji appears next to that player in the list',
+    check('reactions: the emoji is overlaid on the token in that player row',
       html.includes('player-reaction') && html.includes('😂'));
+    check('reactions: the bubble sits inside the token anchor, taking no layout slot',
+      html.includes('player-token-anchor') &&
+      html.indexOf('player-token-anchor') < html.indexOf('player-reaction') &&
+      (html.match(/😂/g) || []).length === 1);
+    check('reactions: rows without a reaction keep the plain token',
+      html.includes('player-token-anchor') && !els.get('all-players').innerHTML.split('player-row')[1]?.includes('😂'));
 
     check('reactions: free text is never displayed',
       (hud.showReaction(0, 'throw the game'), !els.get('all-players').innerHTML.includes('throw the game')));

@@ -2161,13 +2161,27 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   transform: scale(1.15);
 }
 
-/* Reaction bubble next to a player's name (3 seconds) */
+/* Reaction bubble: drawn on top of the token icon (absolutely positioned
+   inside it) so the player's name and money never move or get squeezed */
+.player-token-anchor {
+  position: relative;
+  display: inline-block;
+}
+
 .player-reaction {
-  font-size: 1rem;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8rem;
   line-height: 1;
-  padding: 2px 4px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: #1a1a2e;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  pointer-events: none; /* never blocks taps on the player row */
+  z-index: 1;
   animation: reaction-pop 0.25s ease-out;
 }
 
