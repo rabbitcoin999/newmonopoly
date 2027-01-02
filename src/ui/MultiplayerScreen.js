@@ -32,6 +32,7 @@ export class MultiplayerScreen {
     this.createTokenSelect = document.getElementById('mp-player-token');
     this.maxPlayersSelect = document.getElementById('mp-max-players');
     this.privateCheckbox = document.getElementById('mp-private-room');
+    this.fastModeCheckbox = document.getElementById('mp-fast-mode');
     this.createButton = document.getElementById('create-room-btn');
     
     // Form elements - Join
@@ -158,21 +159,23 @@ export class MultiplayerScreen {
     const token = this.createTokenSelect.value;
     const maxPlayers = parseInt(this.maxPlayersSelect.value);
     const isPrivate = this.privateCheckbox.checked;
-    
+    const fastMode = !!this.fastModeCheckbox?.checked;
+
     // Save preferences
     setPlayerName(playerName);
     setPreferredToken(token);
-    
+
     // Show loading state
     this.createButton.disabled = true;
     this.createButton.innerHTML = '<span class="spinner"></span> Creating...';
-    
+
     try {
       const { room, player } = await createRoom({
         playerName,
         token,
         maxPlayers,
-        isPrivate
+        isPrivate,
+        fastMode
       });
       
       console.log('Room created:', room);

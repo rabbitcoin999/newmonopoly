@@ -30,6 +30,13 @@
           <!-- Player slots will be generated here -->
         </div>
         
+        <div class="form-group checkbox-group">
+          <label for="fast-mode-checkbox">
+            <input type="checkbox" id="fast-mode-checkbox">
+            ⚡ Fast Mode ($1000 start · $100 salary · double rent · 20 rounds)
+          </label>
+        </div>
+
         <button id="start-game" class="start-btn">🎮 START LOCAL GAME</button>
         <button id="online-multiplayer-btn" class="multiplayer-btn">🌐 ONLINE MULTIPLAYER</button>
         <button id="rejoin-last-game-btn" class="continue-btn rejoin-btn hidden">🔄 Rejoin last game</button>
@@ -86,7 +93,14 @@
               Private Room (invite only)
             </label>
           </div>
-          
+
+          <div class="form-group checkbox-group">
+            <label>
+              <input type="checkbox" id="mp-fast-mode">
+              ⚡ Fast Mode ($1000 start · double rent · 20 rounds)
+            </label>
+          </div>
+
           <button id="create-room-btn" class="action-btn primary">Create Room</button>
         </div>
         
@@ -149,6 +163,7 @@
             <button id="copy-code-btn" class="copy-btn" title="Copy code">📋</button>
           </div>
           <div id="room-status" class="room-status">Waiting for players...</div>
+          <div id="room-fast-mode" class="room-fast-mode hidden">⚡ Fast Mode</div>
         </div>
         
         <div id="waiting-players-list" class="players-waiting-list">

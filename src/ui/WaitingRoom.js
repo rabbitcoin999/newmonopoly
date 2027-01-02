@@ -41,6 +41,7 @@ export class WaitingRoom {
     // Elements
     this.roomCodeDisplay = document.getElementById('display-room-code');
     this.roomStatus = document.getElementById('room-status');
+    this.fastModeDisplay = document.getElementById('room-fast-mode');
     this.playersList = document.getElementById('waiting-players-list');
     this.hostControls = document.getElementById('host-controls');
     this.aiDifficultySelect = document.getElementById('ai-difficulty');
@@ -141,6 +142,10 @@ export class WaitingRoom {
     this.roomStatus.textContent = room.status === 'playing'
       ? 'Rejoining game...'
       : 'Waiting for players...';
+    // Show the host's match preset so joining players know what they play
+    if (this.fastModeDisplay) {
+      this.fastModeDisplay.classList.toggle('hidden', !room.settings?.fastMode);
+    }
     this.updatePlayersList();
     this.updateHostControls();
     
@@ -890,7 +895,8 @@ export class WaitingRoom {
         room: this.room,
         players: active,
         isHost: this.isHost,
-        realtimeSync: this.realtimeSync
+        realtimeSync: this.realtimeSync,
+        fastMode: !!this.room.settings?.fastMode
       });
       
     } catch (error) {

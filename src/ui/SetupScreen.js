@@ -12,11 +12,12 @@ export class SetupScreen {
     this.continueButton = document.getElementById('continue-game');
     this.multiplayerButton = document.getElementById('online-multiplayer-btn');
     this.countButtons = document.querySelectorAll('.count-buttons button');
-    
+    this.fastModeCheckbox = document.getElementById('fast-mode-checkbox');
+
     this.playerCount = 4;
     this.usedTokens = new Set();
     this.saveManager = new SaveManager();
-    
+
     this.init();
   }
 
@@ -145,19 +146,22 @@ export class SetupScreen {
 
   startGame() {
     const configs = this.getPlayerConfigs();
-    
+
     // Validate unique tokens
     const tokens = configs.map(c => c.token);
     if (new Set(tokens).size !== tokens.length) {
       alert('Each player must have a unique token!');
       return;
     }
-    
+
     // Hide setup screen
     this.hide();
-    
+
     // Emit start event
-    eventBus.emit('setup:complete', { players: configs });
+    eventBus.emit('setup:complete', {
+      players: configs,
+      fastMode: !!this.fastModeCheckbox?.checked
+    });
   }
 
   show() {

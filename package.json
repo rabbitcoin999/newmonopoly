@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node tests/test-board-layout.mjs && node tests/test-build.mjs && node tests/test-debt.mjs && node tests/test-save.mjs && node tests/test-multiplayer.mjs && node tests/test-trade.mjs && node tests/test-dice-camera.mjs && node tests/test-card-rent.mjs && node tests/test-cards-sweep.mjs && node tests/test-house-fees.mjs"
+    "test": "node tests/test-board-layout.mjs && node tests/test-build.mjs && node tests/test-debt.mjs && node tests/test-save.mjs && node tests/test-multiplayer.mjs && node tests/test-trade.mjs && node tests/test-dice-camera.mjs && node tests/test-card-rent.mjs && node tests/test-cards-sweep.mjs && node tests/test-house-fees.mjs && node tests/test-fast-mode.mjs"
   },
   "dependencies": {
     "three": "^0.160.0",
