@@ -37,6 +37,7 @@ import {
   shouldArmTurnTimer
 } from './turnTimer.js';
 import { isValidReaction, canSendReaction } from '../utils/Reactions.js';
+import { buildWinStatsHtml } from './playerStats.js';
 import eventBus from '../utils/EventBus.js';
 import { delay, formatMoney } from '../utils/Helpers.js';
 import { HostWatcher } from '../network/HostWatcher.js';
@@ -2074,6 +2075,7 @@ export class GameController {
       </div>
     `).join('');
     const worthLabel = fastMode ? 'Net Worth (cash + prices + buildings − debt)' : 'Final Net Worth';
+    const statsHtml = buildWinStatsHtml(this.gameState.playerStats, this.gameState.players);
     const winScreen = document.createElement('div');
     winScreen.className = 'win-screen';
     winScreen.innerHTML = `
@@ -2084,6 +2086,7 @@ export class GameController {
         ? this.gameState.calculateFastNetWorth(winner)
         : this.gameState.calculateNetWorth(winner)}</div>
       ${fastMode ? `<div class="win-ranking">${rankingHtml}</div>` : ''}
+      ${statsHtml}
       <button class="action-btn primary" onclick="location.reload()">Play Again</button>
     `;
     document.body.appendChild(winScreen);

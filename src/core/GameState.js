@@ -9,6 +9,14 @@ import { BOARD_SPACES, SPACE_TYPES } from './Board.js';
 import { GAME_PHASES, TURN_PHASES, GO_SALARY, JAIL_POSITION, GO_TO_JAIL_POSITION, INCOME_TAX, LUXURY_TAX, JAIL_BAIL, PLAYER_TYPES, FAST_MODE, STARTING_MONEY } from '../utils/Constants.js';
 import { normalizeTurnTimerSeconds, TURN_TIMER_MIN_DECISION_SECONDS } from './turnTimer.js';
 import { GAME_LOG_MAX_ENTRIES } from './gameLog.js';
+import {
+  createPlayerStats,
+  recordRentCollected,
+  recordRentPaid,
+  recordJail,
+  recordPassedGo,
+  sanitizePlayerStats
+} from './playerStats.js';
 import eventBus from '../utils/EventBus.js';
 
 export class GameState {
@@ -48,6 +56,9 @@ export class GameState {
     this.turnTimerDeadline = null;   // host epoch ms while running
     this.turnTimerRemaining = null;  // ms left while paused
     this.turnTimerSnapshot = { seconds: 0, running: false, secondsLeft: null };
+    // Per-player statistics (rent in/out, jail, GO, most profitable
+    // property) - accumulated here so snapshots/saves carry the numbers
+    this.playerStats = {};
   }
 
   // GO salary actually paid this game (Fast Mode pays less)
@@ -105,6 +116,12 @@ export class GameState {
     this.setTurnTimerConfig(0);
     this.stopTurnTimer();
     this.turnTimerSnapshot = { seconds: 0, running: false, secondsLeft: null };
+
+    // Fresh zeroed statistics for every player
+    this.playerStats = {};
+    this.players.forEach(player => {
+      this.playerStats[player.id] = createPlayerStats();
+    });
 
     // Fast Mode: deal a few random unowned properties to every player so the
     // board is in play from the start
@@ -294,6 +311,8 @@ export class GameState {
     // Collect the GO salary for passing GO
     if (passedGo) {
       player.addMoney(this.goSalary);
+      // Statistics: times passing GO
+      if (this.playerStats[player.id]) recordPassedGo(this.playerStats[player.id]);
       this.recordSnapshotEvent('player:passedGo', { player: player.id });
       eventBus.emit('player:passedGo', { player, amount: this.goSalary });
       eventBus.emit('player:moneyChanged', { player, amount: this.goSalary, reason: 'Passed GO' });
@@ -318,6 +337,9 @@ export class GameState {
     player.goToJail();
     this.doublesCount = 0;
     this.turnPhase = TURN_PHASES.POST_ROLL;
+
+    // Statistics: times sent to jail (all three causes)
+    if (this.playerStats[player.id]) recordJail(this.playerStats[player.id]);
 
     this.recordSnapshotEvent('player:sentToJail', { player: player.id });
     eventBus.emit('player:sentToJail', { player });
@@ -416,6 +438,13 @@ export class GameState {
   // Pay rent to another player
   payRent(payer, ownerId, amount, space) {
     const owner = this.players[ownerId];
+
+    // Statistics: rent out for the payer, rent in + per-property income for
+    // the owner (this is the only path rent is charged through)
+    const payerStats = this.playerStats[payer.id];
+    const ownerStats = this.playerStats[owner.id];
+    if (payerStats) recordRentPaid(payerStats, amount);
+    if (ownerStats) recordRentCollected(ownerStats, amount, space.position);
 
     this.recordSnapshotEvent('rent:paid', {
       payer: payer.id,
@@ -673,6 +702,8 @@ export class GameState {
 
     if ((passedGo && destination !== 0) || landedOnGo) {
       player.addMoney(this.goSalary);
+      // Statistics: collecting the GO salary counts as passing GO
+      if (this.playerStats[player.id]) recordPassedGo(this.playerStats[player.id]);
       this.recordSnapshotEvent('player:passedGo', { player: player.id });
       eventBus.emit('player:passedGo', { player, amount: this.goSalary });
       // Same pair of events a normal roll emits for passing GO, so the HUD
@@ -1343,7 +1374,10 @@ export class GameState {
       })),
       // Turn timer as a display snapshot (no wall-clock deadline: clients
       // must never depend on device clocks matching the host's)
-      turnTimer: this.getTurnTimerSnapshot()
+      turnTimer: this.getTurnTimerSnapshot(),
+      // Per-player statistics (rent in/out, jail, GO, property income) -
+      // plain numbers so snapshots and saves carry them everywhere
+      playerStats: this.playerStats
     };
   }
 
@@ -1437,6 +1471,9 @@ export class GameState {
         ? Math.max(0, Math.ceil(data.turnTimer.secondsLeft))
         : null
     };
+    // Per-player statistics: validate/repair (old saves and malformed
+    // snapshots simply get zeros - missing players never resurrect)
+    this.playerStats = sanitizePlayerStats(data.playerStats);
   }
 
   /**
