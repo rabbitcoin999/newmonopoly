@@ -35,8 +35,9 @@ export class HUD {
     eventBus.on('player:moved', (data) => this.onPlayerMoved(data));
     eventBus.on('property:unowned', (data) => this.onPropertyUnowned(data));
     eventBus.on('player:sentToJail', (data) => this.showMessage(`${data.player.name} was sent to Jail!`));
-    eventBus.on('rent:paid', (data) => this.showMessage(`${data.payer.name} paid $${data.amount} rent to ${data.owner.name}`));
-    eventBus.on('tax:paid', (data) => this.showMessage(`${data.player.name} paid ${formatMoney(data.amount)} in taxes`));
+    // NOTE: the rent/tax toasts are shown by GameController once the dice and
+    // token animation is visible (they fire mid-walk and would be gone by the
+    // time the token lands)
     eventBus.on('player:bankrupt', (data) => {
       const to = data.creditor ? ` Property goes to ${data.creditor.name}.` : ' Assets return to the bank.';
       this.showMessage(`💀 ${data.player.name} is bankrupt!${to}`, 4000);

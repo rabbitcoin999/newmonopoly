@@ -28,7 +28,7 @@ import { audioManager } from '../audio/AudioManager.js';
 import { AIPlayer } from '../ai/AIPlayer.js';
 import { TURN_PHASES, PLAYER_TYPES, GAME_PHASES, DISCONNECT_GRACE_PERIOD, GO_SALARY, FAST_MODE } from '../utils/Constants.js';
 import eventBus from '../utils/EventBus.js';
-import { delay } from '../utils/Helpers.js';
+import { delay, formatMoney } from '../utils/Helpers.js';
 import { HostWatcher } from '../network/HostWatcher.js';
 import { showHostDisconnectedAndExit } from '../network/hostDisconnect.js';
 import { clearLastRoomCode } from '../network/LastRoom.js';
@@ -155,6 +155,24 @@ export class GameController {
     ));
     eventBus.on('card:drawn', (data) => this.deferredPopup(() => {
       this.cardPopup.showCard(data);
+    }));
+
+    // Rent/tax notices fire mid-walk too - hold them so they are still on
+    // screen when the token lands
+    eventBus.on('rent:paid', (data) => this.deferredPopup(() => {
+      this.hud.showMessage(
+        `${data.payer.name} paid ${formatMoney(data.amount)} rent to ${data.owner.name}`
+      );
+    }));
+    eventBus.on('tax:paid', (data) => this.deferredPopup(() => {
+      // When the tax turned into an unresolved debt the modal is the
+      // feedback - the "paid" toast would be wrong
+      const stillOwed = this.gameState?.pendingDebts?.some(d =>
+        d.player.id === data.player.id && d.reason === data.space.name);
+      if (stillOwed) return;
+      this.hud.showMessage(
+        `${data.player.name} paid ${formatMoney(data.amount)} in taxes`
+      );
     }));
 
     // A finished dice toss also releases held popups (jail rolls move no
