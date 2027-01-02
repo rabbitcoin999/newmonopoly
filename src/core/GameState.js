@@ -8,6 +8,21 @@ import { Auction } from './Auction.js';
 import { BOARD_SPACES, SPACE_TYPES } from './Board.js';
 import { GAME_PHASES, TURN_PHASES, GO_SALARY, JAIL_POSITION, GO_TO_JAIL_POSITION, INCOME_TAX, LUXURY_TAX, JAIL_BAIL, PLAYER_TYPES, FAST_MODE, STARTING_MONEY } from '../utils/Constants.js';
 import { normalizeTurnTimerSeconds, TURN_TIMER_MIN_DECISION_SECONDS } from './turnTimer.js';
+import { GAME_LOG_MAX_ENTRIES } from './gameLog.js';
+import {
+  pickRandomRoundEvent,
+  shouldStartRoundEvent,
+  isRoundEventActive,
+  sanitizeRoundEvent
+} from './roundEvents.js';
+import {
+  createPlayerStats,
+  recordRentCollected,
+  recordRentPaid,
+  recordJail,
+  recordPassedGo,
+  sanitizePlayerStats
+} from './playerStats.js';
 import eventBus from '../utils/EventBus.js';
 
 export class GameState {
@@ -47,17 +62,28 @@ export class GameState {
     this.turnTimerDeadline = null;   // host epoch ms while running
     this.turnTimerRemaining = null;  // ms left while paused
     this.turnTimerSnapshot = { seconds: 0, running: false, secondsLeft: null };
+    // Per-player statistics (rent in/out, jail, GO, most profitable
+    // property) - accumulated here so snapshots/saves carry the numbers
+    this.playerStats = {};
+    // Random round events (Fast Mode only, option flag) and the event that
+    // is active for the current round (null when none)
+    this.randomEvents = false;
+    this.activeRoundEvent = null;
   }
 
-  // GO salary actually paid this game (Fast Mode pays less)
+  // GO salary actually paid this game (Fast Mode pays less; the doubled-GO
+  // round event doubles it again for that round)
   get goSalary() {
-    return this.fastMode ? FAST_MODE.GO_SALARY : GO_SALARY;
+    const base = this.fastMode ? FAST_MODE.GO_SALARY : GO_SALARY;
+    return this.isRoundEventActive('go2x') ? base * 2 : base;
   }
 
   // Multiplier applied to all rent (streets, railroads, utilities and the
-  // Chance card rent modifiers)
+  // Chance card rent modifiers). Fast Mode doubles it; the rent round event
+  // raises it to 3x for that round. Normal mode is always 1.
   get rentMultiplier() {
-    return this.fastMode ? FAST_MODE.RENT_MULTIPLIER : 1;
+    if (!this.fastMode) return 1;
+    return this.isRoundEventActive('rent3x') ? 3 : FAST_MODE.RENT_MULTIPLIER;
   }
 
   /**
@@ -67,8 +93,9 @@ export class GameState {
   recordSnapshotEvent(event, data) {
     const record = { id: ++this.eventSeq, event, data };
     this.recentEvents.push(record);
-    if (this.recentEvents.length > 80) {
-      this.recentEvents.splice(0, this.recentEvents.length - 80);
+    // Cap shared with the game log (the log shows exactly these records)
+    if (this.recentEvents.length > GAME_LOG_MAX_ENTRIES) {
+      this.recentEvents.splice(0, this.recentEvents.length - GAME_LOG_MAX_ENTRIES);
     }
     return record;
   }
@@ -103,6 +130,16 @@ export class GameState {
     this.setTurnTimerConfig(0);
     this.stopTurnTimer();
     this.turnTimerSnapshot = { seconds: 0, running: false, secondsLeft: null };
+
+    // Random round events are a Fast Mode-only option, off by default
+    this.randomEvents = !!options.randomEvents && this.fastMode;
+    this.activeRoundEvent = null;
+
+    // Fresh zeroed statistics for every player
+    this.playerStats = {};
+    this.players.forEach(player => {
+      this.playerStats[player.id] = createPlayerStats();
+    });
 
     // Fast Mode: deal a few random unowned properties to every player so the
     // board is in play from the start
@@ -155,6 +192,59 @@ export class GameState {
     return this.players.filter(p => !p.isBankrupt);
   }
 
+  // === RANDOM ROUND EVENTS (Fast Mode only) ===
+
+  /** Is the given round event active for the current round? */
+  isRoundEventActive(type) {
+    return isRoundEventActive(this, type);
+  }
+
+  /**
+   * The price actually charged for buying the unowned property at
+   * `position` - 50% off while the half-price event runs, list price
+   * otherwise (in every mode).
+   * @param {number} position
+   * @returns {number}
+   */
+  getPurchasePrice(position) {
+    const price = BOARD_SPACES[position]?.price || 0;
+    return this.isRoundEventActive('halfPrice') ? Math.floor(price / 2) : price;
+  }
+
+  /**
+   * Round-event bookkeeping whenever the round number changes (endTurn).
+   * An event whose round is over expires; every ROUND_EVENT_INTERVAL-th
+   * round starts one new random event that lasts that whole round.
+   */
+  updateRoundEventForTurn() {
+    if (this.activeRoundEvent && this.activeRoundEvent.round !== this.turnNumber) {
+      this.activeRoundEvent = null;
+    }
+    // Start at most once per round: a round spans several turns, and only
+    // the first endTurn into a 4th-round begins the event.
+    const alreadyActive = this.activeRoundEvent?.round === this.turnNumber;
+    if (!alreadyActive && shouldStartRoundEvent(this.turnNumber, {
+      fastMode: this.fastMode,
+      randomEvents: this.randomEvents
+    })) {
+      this.startRoundEvent(this.turnNumber);
+    }
+  }
+
+  /**
+   * Start the random event for this round and announce it (the snapshot
+   * record carries it to every client).
+   * @param {number} round
+   * @returns {{type: string, round: number}}
+   */
+  startRoundEvent(round) {
+    const event = pickRandomRoundEvent(round);
+    this.activeRoundEvent = event;
+    this.recordSnapshotEvent('roundEvent:started', { type: event.type, round });
+    eventBus.emit('roundEvent:started', { type: event.type, round });
+    return event;
+  }
+
   // Roll dice and move player
   rollDice() {
     if (this.turnPhase !== TURN_PHASES.PRE_ROLL) {
@@ -183,6 +273,7 @@ export class GameState {
       
       // Three doubles = go to jail
       if (this.doublesCount >= 3) {
+        this.recordSnapshotEvent('player:threeDoubles', { player: player.id });
         eventBus.emit('player:threeDoubles', { player });
         this.sendToJail(player);
         return roll;
@@ -240,6 +331,9 @@ export class GameState {
         // Still in jail. Set the phase before emitting so the broadcast that
         // this event triggers already says POST_ROLL (the turn can be ended).
         this.turnPhase = TURN_PHASES.POST_ROLL;
+        this.recordSnapshotEvent('player:stayInJail', {
+          player: player.id, turnsRemaining: 3 - player.jailTurns
+        });
         eventBus.emit('player:stayInJail', { player, turnsRemaining: 3 - player.jailTurns });
       }
     }
@@ -288,6 +382,8 @@ export class GameState {
     // Collect the GO salary for passing GO
     if (passedGo) {
       player.addMoney(this.goSalary);
+      // Statistics: times passing GO
+      if (this.playerStats[player.id]) recordPassedGo(this.playerStats[player.id]);
       this.recordSnapshotEvent('player:passedGo', { player: player.id });
       eventBus.emit('player:passedGo', { player, amount: this.goSalary });
       eventBus.emit('player:moneyChanged', { player, amount: this.goSalary, reason: 'Passed GO' });
@@ -312,6 +408,9 @@ export class GameState {
     player.goToJail();
     this.doublesCount = 0;
     this.turnPhase = TURN_PHASES.POST_ROLL;
+
+    // Statistics: times sent to jail (all three causes)
+    if (this.playerStats[player.id]) recordJail(this.playerStats[player.id]);
 
     this.recordSnapshotEvent('player:sentToJail', { player: player.id });
     eventBus.emit('player:sentToJail', { player });
@@ -411,6 +510,13 @@ export class GameState {
   payRent(payer, ownerId, amount, space) {
     const owner = this.players[ownerId];
 
+    // Statistics: rent out for the payer, rent in + per-property income for
+    // the owner (this is the only path rent is charged through)
+    const payerStats = this.playerStats[payer.id];
+    const ownerStats = this.playerStats[owner.id];
+    if (payerStats) recordRentPaid(payerStats, amount);
+    if (ownerStats) recordRentCollected(ownerStats, amount, space.position);
+
     this.recordSnapshotEvent('rent:paid', {
       payer: payer.id,
       owner: owner.id,
@@ -425,12 +531,14 @@ export class GameState {
   buyProperty(position) {
     const player = this.getCurrentPlayer();
     const space = BOARD_SPACES[position];
-    
+    // The price actually charged (50% off during the half-price event)
+    const price = this.getPurchasePrice(position);
+
     if (!space.price) return false;
-    if (!player.canAfford(space.price)) return false;
+    if (!player.canAfford(price)) return false;
     if (this.propertyManager.isOwned(position)) return false;
 
-    player.removeMoney(space.price);
+    player.removeMoney(price);
     player.addProperty(position);
     this.propertyManager.setOwner(position, player.id);
 
@@ -439,10 +547,10 @@ export class GameState {
     this.turnPhase = TURN_PHASES.POST_ROLL;
 
     this.recordSnapshotEvent('property:bought', {
-      player: player.id, position, price: space.price
+      player: player.id, position, price
     });
-    eventBus.emit('property:bought', { player, space });
-    eventBus.emit('player:moneyChanged', { player, amount: -space.price, reason: `Bought ${space.name}` });
+    eventBus.emit('property:bought', { player, space, price });
+    eventBus.emit('player:moneyChanged', { player, amount: -price, reason: `Bought ${space.name}` });
 
     return true;
   }
@@ -535,6 +643,9 @@ export class GameState {
 
   // Handle tax
   handleTax(player, space) {
+    // The no-tax round event waives the charge entirely
+    if (this.isRoundEventActive('noTax')) return;
+
     this.recordSnapshotEvent('tax:paid', {
       player: player.id,
       amount: space.amount,
@@ -667,6 +778,8 @@ export class GameState {
 
     if ((passedGo && destination !== 0) || landedOnGo) {
       player.addMoney(this.goSalary);
+      // Statistics: collecting the GO salary counts as passing GO
+      if (this.playerStats[player.id]) recordPassedGo(this.playerStats[player.id]);
       this.recordSnapshotEvent('player:passedGo', { player: player.id });
       eventBus.emit('player:passedGo', { player, amount: this.goSalary });
       // Same pair of events a normal roll emits for passing GO, so the HUD
@@ -811,6 +924,9 @@ export class GameState {
         this.turnNumber++;
       }
     } while (this.getCurrentPlayer().isBankrupt);
+
+    // Round events: expire the previous round's event, maybe start the next
+    this.updateRoundEventForTurn();
 
     this.turnPhase = TURN_PHASES.PRE_ROLL;
 
@@ -1337,7 +1453,13 @@ export class GameState {
       })),
       // Turn timer as a display snapshot (no wall-clock deadline: clients
       // must never depend on device clocks matching the host's)
-      turnTimer: this.getTurnTimerSnapshot()
+      turnTimer: this.getTurnTimerSnapshot(),
+      // Per-player statistics (rent in/out, jail, GO, property income) -
+      // plain numbers so snapshots and saves carry them everywhere
+      playerStats: this.playerStats,
+      // Random round events (Fast Mode only) and the event active this round
+      randomEvents: this.randomEvents,
+      roundEvent: this.activeRoundEvent
     };
   }
 
@@ -1431,6 +1553,13 @@ export class GameState {
         ? Math.max(0, Math.ceil(data.turnTimer.secondsLeft))
         : null
     };
+    // Per-player statistics: validate/repair (old saves and malformed
+    // snapshots simply get zeros - missing players never resurrect)
+    this.playerStats = sanitizePlayerStats(data.playerStats);
+    // Random round events: the option and the event active this round are
+    // both validated - unknown types or broken rounds are dropped
+    this.randomEvents = !!data.randomEvents && this.fastMode;
+    this.activeRoundEvent = sanitizeRoundEvent(data.roundEvent);
   }
 
   /**

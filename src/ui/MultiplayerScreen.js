@@ -36,6 +36,7 @@ export class MultiplayerScreen {
     this.maxPlayersSelect = document.getElementById('mp-max-players');
     this.privateCheckbox = document.getElementById('mp-private-room');
     this.fastModeCheckbox = document.getElementById('mp-fast-mode');
+    this.randomEventsCheckbox = document.getElementById('mp-random-events');
     this.turnTimerSelect = document.getElementById('mp-turn-timer');
     this.createButton = document.getElementById('create-room-btn');
     
@@ -169,6 +170,7 @@ export class MultiplayerScreen {
     const maxPlayers = parseInt(this.maxPlayersSelect.value);
     const isPrivate = this.privateCheckbox.checked;
     const fastMode = !!this.fastModeCheckbox?.checked;
+    const randomEvents = !!this.randomEventsCheckbox?.checked;
     const turnTimerSeconds = normalizeTurnTimerSeconds(this.turnTimerSelect?.value ?? 0);
 
     // Save preferences
@@ -186,6 +188,7 @@ export class MultiplayerScreen {
         maxPlayers,
         isPrivate,
         fastMode,
+        randomEvents,
         turnTimerSeconds
       });
       

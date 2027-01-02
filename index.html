@@ -35,6 +35,10 @@
             <input type="checkbox" id="fast-mode-checkbox">
             ⚡ Fast Mode ($1000 start · $100 salary · double rent · 20 rounds)
           </label>
+          <label for="random-events-checkbox">
+            <input type="checkbox" id="random-events-checkbox">
+            🎲 Random round events (Fast Mode only, every 4 rounds)
+          </label>
         </div>
 
         <button id="start-game" class="start-btn">🎮 START LOCAL GAME</button>
@@ -98,6 +102,10 @@
             <label>
               <input type="checkbox" id="mp-fast-mode">
               ⚡ Fast Mode ($1000 start · double rent · 20 rounds)
+            </label>
+            <label>
+              <input type="checkbox" id="mp-random-events">
+              🎲 Random round events (Fast Mode only, every 4 rounds)
             </label>
           </div>
 
@@ -175,6 +183,7 @@
           </div>
           <div id="room-status" class="room-status">Waiting for players...</div>
           <div id="room-fast-mode" class="room-fast-mode hidden">⚡ Fast Mode</div>
+          <div id="room-random-events" class="room-random-events hidden">🎲 Random round events</div>
           <div id="room-turn-timer" class="room-turn-timer hidden">⏱ Turn timer</div>
         </div>
         
@@ -218,6 +227,7 @@
         <div id="turn-info" class="hud-panel">
           <div class="turn-number">Turn 1</div>
           <div id="turn-timer" class="turn-timer hidden" aria-live="polite"></div>
+          <div id="round-event" class="round-event hidden" aria-live="polite"></div>
           <div id="dice-display" class="dice-display">
             <span class="die">⚀</span>
             <span class="die">⚀</span>
@@ -225,9 +235,19 @@
           <div class="hud-tools">
             <button id="properties-btn" class="save-game-btn" title="My Properties (P)">🏠</button>
             <button id="save-game-btn" class="save-game-btn" title="Save Game">💾</button>
+            <button id="reaction-btn" class="save-game-btn hidden" title="Quick reactions">😀</button>
+            <button id="game-log-btn" class="save-game-btn" title="Game log (L)" aria-expanded="false">📜</button>
             <button id="sound-btn" class="save-game-btn" title="Sound Settings">🔊</button>
             <button id="graphics-btn" class="save-game-btn" title="Graphics Settings">⚙️</button>
             <button id="camera-btn" class="save-game-btn" title="Camera: Free (C)">🎥</button>
+          </div>
+          <div id="reaction-popover" class="reaction-popover hidden" role="menu" aria-label="Quick reactions">
+            <button class="reaction-option" data-emoji="😂" aria-label="Laughing emoji">😂</button>
+            <button class="reaction-option" data-emoji="😭" aria-label="Crying emoji">😭</button>
+            <button class="reaction-option" data-emoji="🤝" aria-label="Handshake emoji">🤝</button>
+            <button class="reaction-option" data-emoji="😎" aria-label="Cool emoji">😎</button>
+            <button class="reaction-option" data-emoji="😡" aria-label="Angry emoji">😡</button>
+            <button class="reaction-option" data-emoji="🎉" aria-label="Party emoji">🎉</button>
           </div>
           <div id="camera-popover" class="graphics-popover hidden">
             <div class="graphics-title">Camera</div>
@@ -281,6 +301,15 @@
           <button id="roll-dice-btn" class="action-btn primary">Roll Dice</button>
           <button id="end-turn-btn" class="action-btn" disabled>End Turn</button>
         </div>
+      </div>
+
+      <!-- Game Log (collapsible; sits above the action panel, never over it) -->
+      <div id="game-log-panel" class="game-log-panel hidden">
+        <div class="game-log-header">
+          <span>📜 Game Log</span>
+          <button id="game-log-close" class="game-log-close" title="Close game log" aria-label="Close game log">✕</button>
+        </div>
+        <div id="game-log-list" class="game-log-list" aria-live="polite"></div>
       </div>
       
       <!-- Property Card Popup -->

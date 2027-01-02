@@ -151,7 +151,7 @@ function generateRoomCode() {
  * @param {string} options.token - Host player's token choice
  * @returns {Promise<{room: Object, player: Object}>}
  */
-export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName, token, fastMode = false, turnTimerSeconds = 0 } = {}, deps = {}) {
+export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName, token, fastMode = false, randomEvents = false, turnTimerSeconds = 0 } = {}, deps = {}) {
   const client = resolveClient(deps);
   const playerId = resolvePlayerId(deps);
   const name = playerName || getPlayerName();
@@ -191,6 +191,7 @@ export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName
       status: 'waiting',
       settings: {
         fastMode: !!fastMode,
+        randomEvents: !!randomEvents,
         turnTimerSeconds: normalizeTurnTimerSeconds(turnTimerSeconds)
       }
     })

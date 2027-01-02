@@ -20,6 +20,7 @@ import { PlayerSelectModal } from '../ui/PlayerSelectModal.js';
 import { PropertyPanel } from '../ui/PropertyPanel.js';
 import { JailModal } from '../ui/JailModal.js';
 import { DebtModal } from '../ui/DebtModal.js';
+import { GameLog } from '../ui/GameLog.js';
 import { SaveModal } from '../ui/SaveModal.js';
 import { SoundSettings } from '../ui/SoundSettings.js';
 import { GraphicsSettings } from '../ui/GraphicsSettings.js';
@@ -35,6 +36,9 @@ import {
   closeTimerAnsweredDialogs,
   shouldArmTurnTimer
 } from './turnTimer.js';
+import { isValidReaction, canSendReaction } from '../utils/Reactions.js';
+import { buildWinStatsHtml } from './playerStats.js';
+import { roundEventAnnouncement } from './roundEvents.js';
 import eventBus from '../utils/EventBus.js';
 import { delay, formatMoney } from '../utils/Helpers.js';
 import { HostWatcher } from '../network/HostWatcher.js';
@@ -93,6 +97,8 @@ export class GameController {
     // Clients: last received timer snapshot + when it arrived (monotonic
     // performance.now()), so the countdown can tick locally between snapshots
     this.turnTimerReceived = null;
+    // Quick reactions: monotonic timestamp of this browser's last send
+    this.lastReactionSentAt = null;
 
     // Client-side watch for the host disappearing (no host migration)
     this.hostWatcher = null;
@@ -108,7 +114,15 @@ export class GameController {
     this.createUI();
     
     // Listen for setup completion
-    eventBus.on('setup:complete', (data) => this.startGame(data.players, data.fastMode));
+    eventBus.on('setup:complete', (data) =>
+      this.startGame(data.players, data.fastMode, data.randomEvents));
+
+    // Random round events (Fast Mode): announce the event loudly and keep
+    // the HUD badge in sync (display only - state lives in GameState)
+    eventBus.on('roundEvent:started', (data) => {
+      this.hud?.showMessage(roundEventAnnouncement(data?.type), 4000);
+      this.syncRoundEventDisplay();
+    });
     
     // Listen for UI actions
     eventBus.on('ui:buyProperty', (data) => this.handleBuyProperty(data.position));
@@ -159,6 +173,9 @@ export class GameController {
         // Only the human at this browser buys for themselves; a remote
         // player's decision happens on their own screen
         if (data.player.isHuman()) {
+          // The card must show the amounts actually charged (rent event
+          // multiplier and the half-price purchase price)
+          this.propertyPopup.setRentMultiplier(this.gameState.rentMultiplier);
           this.propertyPopup.show(data.space.position, data.player);
         }
       },
@@ -225,6 +242,11 @@ export class GameController {
     eventBus.on('property:unowned', (data) => {
       if (!data?.player?.isAI()) this.ensureTurnTimerMinimum();
     });
+
+    // Quick reactions (online games): the local picker asks to send a fixed
+    // emoji; incoming reactions from any player are display-only bursts.
+    eventBus.on('ui:reaction', (data) => this.handleUIReaction(data?.emoji));
+    eventBus.on('multiplayer:reaction', (data) => this.showIncomingReaction(data));
     
     // Save / load
     eventBus.on('ui:showLoadModal', () => this.openLoadModal());
@@ -304,6 +326,10 @@ export class GameController {
     this.propertyPanel = new PropertyPanel();
     this.jailModal = new JailModal();
     this.debtModal = new DebtModal(() => this.gameState);
+    this.gameLog = new GameLog(() => this.gameState);
+    // The property popup always advertises the price actually charged
+    // (list price, or 50% off during the half-price round event)
+    this.propertyPopup.setPurchasePriceProvider(() => this.gameState);
     this.soundSettings = new SoundSettings();
     this.graphicsSettings = new GraphicsSettings();
     this.cameraSettings = new CameraSettings();
@@ -324,7 +350,7 @@ export class GameController {
     this.propertyPanel.setGameState(this.gameState);
   }
 
-  startGame(playerConfigs, fastMode = false) {
+  startGame(playerConfigs, fastMode = false, randomEvents = false) {
     this.buildGameWorld({ fastMode });
 
     // Hide setup screen
@@ -336,7 +362,7 @@ export class GameController {
     this.propertyPopup.setFastMode(!!fastMode);
 
     // Initialize game state with players FIRST, so tokens are created
-    this.gameState.initGame(playerConfigs, { fastMode });
+    this.gameState.initGame(playerConfigs, { fastMode, randomEvents });
     
     // Now create tokens, AI controllers, and managers
     this.setupGameEntities();
@@ -360,6 +386,8 @@ export class GameController {
     const fastMode = !!(data.fastMode ?? room.settings?.fastMode);
     // Optional per-turn countdown, also a host decision made at room creation
     const turnTimerSeconds = normalizeTurnTimerSeconds(room.settings?.turnTimerSeconds);
+    // Random round events are a Fast Mode-only room option
+    const randomEvents = fastMode && !!room.settings?.randomEvents;
 
     this.isMultiplayer = true;
     this.isHost = isHost;
@@ -413,7 +441,7 @@ export class GameController {
       // Host initializes the game
       this.hud.setFastMode(fastMode);
       this.propertyPopup.setFastMode(fastMode);
-      this.gameState.initGame(playerConfigs, { fastMode });
+      this.gameState.initGame(playerConfigs, { fastMode, randomEvents });
       this.gameState.setTurnTimerConfig(turnTimerSeconds);
       this.gameState.applyLocalSeat(this.localPlayerIndex);
       
@@ -539,6 +567,26 @@ export class GameController {
     if (this.isMultiplayer && this.isHost && this.hostController) {
       this.hostController._broadcastStateUpdate();
     }
+  }
+
+  /**
+   * Re-render the game log from the snapshot event log. Called by the host
+   * controller after every broadcast and by clients after every incoming
+   * snapshot, so all players in an online game see the same log.
+   */
+  refreshGameLog() {
+    this.gameLog?.refresh();
+  }
+
+  /**
+   * Announce the active random round event in the HUD (or hide the badge
+   * when none is running). Derived from state, so it survives reconnection.
+   */
+  syncRoundEventDisplay() {
+    if (!this.gameState) return;
+    const gs = this.gameState;
+    const active = gs.fastMode && gs.randomEvents ? gs.activeRoundEvent : null;
+    eventBus.emit('roundEvent:update', active ? { type: active.type } : null);
   }
 
   /**
@@ -1108,6 +1156,45 @@ export class GameController {
       snapshot = { seconds: 0, running: false, secondsLeft: null };
     }
     eventBus.emit('turnTimer:tick', snapshot);
+  }
+
+  // === Quick reactions (online games, broadcast-only) ===
+
+  /**
+   * The local player picked an emoji: send it over the realtime channel
+   * (no database writes) and echo it on this screen immediately - Supabase
+   * does not deliver the sender's own broadcast back. Rate limited to one
+   * reaction every 3 seconds.
+   * @param {string} emoji one of REACTION_EMOJIS
+   */
+  handleUIReaction(emoji) {
+    if (!this.isMultiplayer || !this.realtimeSync) return;
+    if (!isValidReaction(emoji)) return; // no free text, ever
+    const now = performance.now();
+    if (!canSendReaction(now, this.lastReactionSentAt)) return;
+    this.lastReactionSentAt = now;
+
+    if (this.realtimeSync.sendReaction(emoji)) {
+      const me = this.localPlayerIndex == null
+        ? null
+        : this.gameState?.players[this.localPlayerIndex];
+      if (me) this.hud.showReaction(me.id, emoji);
+    }
+  }
+
+  /**
+   * Another player's reaction arrived on the channel: resolve their seat
+   * from the network player id and show the bubble for 3 seconds. Anything
+   * that is not one of the six fixed emojis is dropped.
+   * @param {{playerId?: string, emoji?: string}} payload
+   */
+  showIncomingReaction(payload) {
+    if (!this.isMultiplayer || !this.gameState) return;
+    const emoji = payload?.emoji;
+    if (!isValidReaction(emoji)) return;
+    const player = this.gameState.players.find(p => p.networkPlayerId === payload.playerId);
+    if (!player) return;
+    this.hud.showReaction(player.id, emoji);
   }
 
   handleJailTurn(player) {
@@ -2016,6 +2103,7 @@ export class GameController {
       </div>
     `).join('');
     const worthLabel = fastMode ? 'Net Worth (cash + prices + buildings − debt)' : 'Final Net Worth';
+    const statsHtml = buildWinStatsHtml(this.gameState.playerStats, this.gameState.players);
     const winScreen = document.createElement('div');
     winScreen.className = 'win-screen';
     winScreen.innerHTML = `
@@ -2026,6 +2114,7 @@ export class GameController {
         ? this.gameState.calculateFastNetWorth(winner)
         : this.gameState.calculateNetWorth(winner)}</div>
       ${fastMode ? `<div class="win-ranking">${rankingHtml}</div>` : ''}
+      ${statsHtml}
       <button class="action-btn primary" onclick="location.reload()">Play Again</button>
     `;
     document.body.appendChild(winScreen);

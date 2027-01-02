@@ -52,6 +52,8 @@ export class PropertyPopup {
 
     this.currentPosition = null;
     this.rentMultiplier = 1;
+    // () => GameState (or null) - provides the actual charged purchase price
+    this.getGameState = null;
 
     this.setupEventListeners();
   }
@@ -59,6 +61,31 @@ export class PropertyPopup {
   /** Fast Mode doubles the rents the popup advertises (what is paid). */
   setFastMode(on) {
     this.rentMultiplier = on ? FAST_MODE.RENT_MULTIPLIER : 1;
+  }
+
+  /**
+   * The rent multiplier actually paid right now (a random round event can
+   * raise Fast Mode's 2x to 3x). Callers sync this before opening the popup.
+   */
+  setRentMultiplier(multiplier) {
+    this.rentMultiplier = Number(multiplier) || 1;
+  }
+
+  /**
+   * Provider for the price actually charged (50% off during the half-price
+   * round event); falls back to the list price without a provider.
+   * @param {() => GameState|null} fn
+   */
+  setPurchasePriceProvider(fn) {
+    this.getGameState = fn;
+  }
+
+  purchasePrice(position) {
+    const gs = this.getGameState?.();
+    if (gs && typeof gs.getPurchasePrice === 'function') {
+      return gs.getPurchasePrice(position);
+    }
+    return BOARD_SPACES[position]?.price || 0;
   }
 
   setupEventListeners() {
@@ -99,9 +126,10 @@ export class PropertyPopup {
     // Set details based on type
     this.detailsEl.innerHTML = this.getDetailsHTML(space);
 
-    // Update buy button
-    const canAfford = player.canAfford(space.price);
-    this.buyBtn.textContent = `Buy ${formatMoney(space.price)}`;
+    // Update buy button with the price actually charged (round events)
+    const price = this.purchasePrice(position);
+    const canAfford = player.canAfford(price);
+    this.buyBtn.textContent = `Buy ${formatMoney(price)}`;
     this.buyBtn.disabled = !canAfford;
     if (!canAfford) {
       this.buyBtn.title = 'Not enough money';

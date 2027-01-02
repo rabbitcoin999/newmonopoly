@@ -1554,14 +1554,14 @@ console.log('\n--- GameState snapshot event log ---');
     bankruptRecord.data.creditor === 1);
 
   const capState = newGame();
-  for (let i = 0; i < 85; i++) {
+  for (let i = 0; i < 105; i++) {
     capState.recordSnapshotEvent('tax:paid', { player: 0, amount: i });
   }
-  check('GameState: snapshot event log capped at 80 newest',
-    capState.recentEvents.length === 80 &&
+  check('GameState: snapshot event log capped at 100 newest',
+    capState.recentEvents.length === 100 &&
     capState.recentEvents[0].id === 6 &&
-    capState.recentEvents[79].id === 85 &&
-    capState.eventSeq === 85);
+    capState.recentEvents[99].id === 105 &&
+    capState.eventSeq === 105);
   capState.initGame([
     { token: 'car', name: 'A', type: 'human' },
     { token: 'dog', name: 'B', type: 'remote' }
