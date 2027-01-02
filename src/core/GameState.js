@@ -8,6 +8,7 @@ import { Auction } from './Auction.js';
 import { BOARD_SPACES, SPACE_TYPES } from './Board.js';
 import { GAME_PHASES, TURN_PHASES, GO_SALARY, JAIL_POSITION, GO_TO_JAIL_POSITION, INCOME_TAX, LUXURY_TAX, JAIL_BAIL, PLAYER_TYPES, FAST_MODE, STARTING_MONEY } from '../utils/Constants.js';
 import { normalizeTurnTimerSeconds, TURN_TIMER_MIN_DECISION_SECONDS } from './turnTimer.js';
+import { GAME_LOG_MAX_ENTRIES } from './gameLog.js';
 import eventBus from '../utils/EventBus.js';
 
 export class GameState {
@@ -67,8 +68,9 @@ export class GameState {
   recordSnapshotEvent(event, data) {
     const record = { id: ++this.eventSeq, event, data };
     this.recentEvents.push(record);
-    if (this.recentEvents.length > 80) {
-      this.recentEvents.splice(0, this.recentEvents.length - 80);
+    // Cap shared with the game log (the log shows exactly these records)
+    if (this.recentEvents.length > GAME_LOG_MAX_ENTRIES) {
+      this.recentEvents.splice(0, this.recentEvents.length - GAME_LOG_MAX_ENTRIES);
     }
     return record;
   }
@@ -183,6 +185,7 @@ export class GameState {
       
       // Three doubles = go to jail
       if (this.doublesCount >= 3) {
+        this.recordSnapshotEvent('player:threeDoubles', { player: player.id });
         eventBus.emit('player:threeDoubles', { player });
         this.sendToJail(player);
         return roll;
@@ -240,6 +243,9 @@ export class GameState {
         // Still in jail. Set the phase before emitting so the broadcast that
         // this event triggers already says POST_ROLL (the turn can be ended).
         this.turnPhase = TURN_PHASES.POST_ROLL;
+        this.recordSnapshotEvent('player:stayInJail', {
+          player: player.id, turnsRemaining: 3 - player.jailTurns
+        });
         eventBus.emit('player:stayInJail', { player, turnsRemaining: 3 - player.jailTurns });
       }
     }

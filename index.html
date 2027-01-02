@@ -226,6 +226,7 @@
             <button id="properties-btn" class="save-game-btn" title="My Properties (P)">🏠</button>
             <button id="save-game-btn" class="save-game-btn" title="Save Game">💾</button>
             <button id="reaction-btn" class="save-game-btn hidden" title="Quick reactions">😀</button>
+            <button id="game-log-btn" class="save-game-btn" title="Game log (L)" aria-expanded="false">📜</button>
             <button id="sound-btn" class="save-game-btn" title="Sound Settings">🔊</button>
             <button id="graphics-btn" class="save-game-btn" title="Graphics Settings">⚙️</button>
             <button id="camera-btn" class="save-game-btn" title="Camera: Free (C)">🎥</button>
@@ -290,6 +291,15 @@
           <button id="roll-dice-btn" class="action-btn primary">Roll Dice</button>
           <button id="end-turn-btn" class="action-btn" disabled>End Turn</button>
         </div>
+      </div>
+
+      <!-- Game Log (collapsible; sits above the action panel, never over it) -->
+      <div id="game-log-panel" class="game-log-panel hidden">
+        <div class="game-log-header">
+          <span>📜 Game Log</span>
+          <button id="game-log-close" class="game-log-close" title="Close game log" aria-label="Close game log">✕</button>
+        </div>
+        <div id="game-log-list" class="game-log-list" aria-live="polite"></div>
       </div>
       
       <!-- Property Card Popup -->

@@ -624,10 +624,13 @@ export class HostController {
    */
   _broadcastStateUpdate() {
     if (!this.gameState) return;
-    
+
     const serializedState = this.gameState.toJSON();
     this.realtimeSync.broadcastState(serializedState);
-    
+
+    // The snapshot event log just changed - keep the host's game log in sync
+    this.gameController?.refreshGameLog?.();
+
     if (this.saveTimer) return; // a newer snapshot will be saved shortly
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;

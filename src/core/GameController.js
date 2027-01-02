@@ -20,6 +20,7 @@ import { PlayerSelectModal } from '../ui/PlayerSelectModal.js';
 import { PropertyPanel } from '../ui/PropertyPanel.js';
 import { JailModal } from '../ui/JailModal.js';
 import { DebtModal } from '../ui/DebtModal.js';
+import { GameLog } from '../ui/GameLog.js';
 import { SaveModal } from '../ui/SaveModal.js';
 import { SoundSettings } from '../ui/SoundSettings.js';
 import { GraphicsSettings } from '../ui/GraphicsSettings.js';
@@ -312,6 +313,7 @@ export class GameController {
     this.propertyPanel = new PropertyPanel();
     this.jailModal = new JailModal();
     this.debtModal = new DebtModal(() => this.gameState);
+    this.gameLog = new GameLog(() => this.gameState);
     this.soundSettings = new SoundSettings();
     this.graphicsSettings = new GraphicsSettings();
     this.cameraSettings = new CameraSettings();
@@ -547,6 +549,15 @@ export class GameController {
     if (this.isMultiplayer && this.isHost && this.hostController) {
       this.hostController._broadcastStateUpdate();
     }
+  }
+
+  /**
+   * Re-render the game log from the snapshot event log. Called by the host
+   * controller after every broadcast and by clients after every incoming
+   * snapshot, so all players in an online game see the same log.
+   */
+  refreshGameLog() {
+    this.gameLog?.refresh();
   }
 
   /**
