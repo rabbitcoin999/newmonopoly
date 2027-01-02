@@ -19,8 +19,9 @@ import {
 } from './boardLayout.js';
 
 export class BoardRenderer {
-  constructor(scene) {
+  constructor(scene, { goSalary = 200 } = {}) {
     this.scene = scene;
+    this.goSalary = goSalary;
     this.group = new THREE.Group();
     this.group.name = 'board';
     this.textures = [];
@@ -79,7 +80,7 @@ export class BoardRenderer {
   }
 
   createPrintedSurface() {
-    const boardTexture = this.trackTexture(createBoardTexture());
+    const boardTexture = this.trackTexture(createBoardTexture({ goSalary: this.goSalary }));
     const material = this.trackMaterial(new THREE.MeshStandardMaterial({
       map: boardTexture,
       roughness: 0.84,

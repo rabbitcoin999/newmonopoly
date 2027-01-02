@@ -26,7 +26,7 @@ import { GraphicsSettings } from '../ui/GraphicsSettings.js';
 import { CameraSettings } from '../ui/CameraSettings.js';
 import { audioManager } from '../audio/AudioManager.js';
 import { AIPlayer } from '../ai/AIPlayer.js';
-import { TURN_PHASES, PLAYER_TYPES, GAME_PHASES, DISCONNECT_GRACE_PERIOD } from '../utils/Constants.js';
+import { TURN_PHASES, PLAYER_TYPES, GAME_PHASES, DISCONNECT_GRACE_PERIOD, GO_SALARY, FAST_MODE } from '../utils/Constants.js';
 import eventBus from '../utils/EventBus.js';
 import { delay } from '../utils/Helpers.js';
 import { HostWatcher } from '../network/HostWatcher.js';
@@ -92,7 +92,7 @@ export class GameController {
     this.createUI();
     
     // Listen for setup completion
-    eventBus.on('setup:complete', (data) => this.startGame(data.players));
+    eventBus.on('setup:complete', (data) => this.startGame(data.players, data.fastMode));
     
     // Listen for UI actions
     eventBus.on('ui:buyProperty', (data) => this.handleBuyProperty(data.position));
@@ -186,9 +186,10 @@ export class GameController {
   }
 
   // Build the 3D world (shared by new game and load game).
+  // `fastMode` bakes the lower GO salary into the printed board texture.
   // UI modals/panels are created once in createUI() - rebuilding them here
   // would duplicate DOM elements and event listeners.
-  buildGameWorld() {
+  buildGameWorld({ fastMode = false } = {}) {
     // Tear down any previous 3D world (restart or in-game load).
     // Dispose event-listening renderers first so stale world objects don't
     // linger in the event bus or GPU memory.
@@ -206,7 +207,9 @@ export class GameController {
     this.sceneManager = new SceneManager(canvas);
     
     this.room = new Room(this.sceneManager.scene);
-    this.boardRenderer = new BoardRenderer(this.sceneManager.scene);
+    this.boardRenderer = new BoardRenderer(this.sceneManager.scene, {
+      goSalary: fastMode ? FAST_MODE.GO_SALARY : GO_SALARY
+    });
     this.diceRenderer = new DiceRenderer(this.sceneManager.scene);
     this.tokenRenderer = new TokenRenderer(this.sceneManager.scene, this.boardRenderer);
     this.propertyRenderer = new PropertyRenderer(
@@ -276,17 +279,18 @@ export class GameController {
     this.propertyPanel.setGameState(this.gameState);
   }
 
-  startGame(playerConfigs) {
-    this.buildGameWorld();
-    
+  startGame(playerConfigs, fastMode = false) {
+    this.buildGameWorld({ fastMode });
+
     // Hide setup screen
     this.setupScreen.hide();
-    
+
     // Initialize game state
     this.gameState = new GameState();
-    
+    this.hud.setFastMode(!!fastMode);
+
     // Initialize game state with players FIRST, so tokens are created
-    this.gameState.initGame(playerConfigs);
+    this.gameState.initGame(playerConfigs, { fastMode });
     
     // Now create tokens, AI controllers, and managers
     this.setupGameEntities();
@@ -306,7 +310,9 @@ export class GameController {
    */
   async startMultiplayerGame(data) {
     const { room, players, isHost, realtimeSync, initialState } = data;
-    
+    // The host decides the match preset (stored on the room at creation)
+    const fastMode = !!(data.fastMode ?? room.settings?.fastMode);
+
     this.isMultiplayer = true;
     this.isHost = isHost;
     this.realtimeSync = realtimeSync;
@@ -340,8 +346,8 @@ export class GameController {
     this.localPlayerIndex = localRoomPlayer ? localRoomPlayer.player_index : null;
     
     // Build the 3D world
-    this.buildGameWorld();
-    
+    this.buildGameWorld({ fastMode });
+
     // Convert room players to game player configs
     const playerConfigs = players
       .sort((a, b) => a.player_index - b.player_index)
@@ -351,13 +357,14 @@ export class GameController {
         type: p.is_ai ? PLAYER_TYPES.AI_MEDIUM : PLAYER_TYPES.REMOTE,
         networkPlayerId: p.player_id
       }));
-    
+
     // Initialize game state
     this.gameState = new GameState();
-    
+
     if (isHost) {
       // Host initializes the game
-      this.gameState.initGame(playerConfigs);
+      this.hud.setFastMode(fastMode);
+      this.gameState.initGame(playerConfigs, { fastMode });
       this.gameState.applyLocalSeat(this.localPlayerIndex);
       
       // Set up presence manager
@@ -600,11 +607,12 @@ export class GameController {
   loadGame(slot) {
     const save = this.saveManager.load(slot);
     if (!save) return;
-    
-    // Build a fresh 3D world (also hides the setup screen)
-    this.buildGameWorld();
+
+    // Build a fresh 3D world (also hides the setup screen); the saved game's
+    // mode decides the printed GO salary on the board
+    this.buildGameWorld({ fastMode: !!save.state?.fastMode });
     this.setupScreen.hide();
-    
+
     // Restore the saved state
     this.gameState = new GameState();
     this.gameState.fromJSON(save.state);
@@ -641,6 +649,10 @@ export class GameController {
   // clients whose snapshot carries new movement records: those tokens are
   // animated instead of jumped.
   syncLoadedVisuals(skipPlayerIds = null) {
+    // Round display / GO toast follow the loaded game's mode (clients and
+    // loaded saves restore it from the snapshot)
+    this.hud.setFastMode(!!this.gameState.fastMode);
+
     // Place tokens at their saved positions
     this.gameState.players.forEach(player => {
       if (skipPlayerIds && skipPlayerIds.has(player.id)) return;
@@ -1287,6 +1299,9 @@ export class GameController {
     }
     
     this.gameState.endTurn();
+    // The round limit (or a win) may have ended the game - the game:over
+    // event already showed the final screen
+    if (this.gameState.phase === GAME_PHASES.GAME_OVER) return;
     this.startTurn();
   }
 
@@ -1706,13 +1721,28 @@ export class GameController {
     if (this.winScreenShown) return;
     this.winScreenShown = true;
     if (this.isMultiplayer) clearLastRoomCode();
+    const fastMode = !!this.gameState?.fastMode;
+    // Final ranking (Fast Mode: highest net worth wins and every player is
+    // listed; classic games keep the old single-winner layout)
+    const ranking = fastMode ? this.gameState.getFinalRanking() : [];
+    const rankingHtml = ranking.map((entry, index) => `
+      <div class="win-ranking-row${entry.player === winner ? ' winner-row' : ''}${entry.player.isBankrupt ? ' bankrupt-row' : ''}">
+        <span class="win-rank">#${index + 1}</span>
+        <span class="win-rank-name">${entry.player.getTokenEmoji()} ${entry.player.name}${entry.player.isBankrupt ? ' (bankrupt)' : ''}</span>
+        <span class="win-rank-worth">$${entry.netWorth}</span>
+      </div>
+    `).join('');
+    const worthLabel = fastMode ? 'Net Worth (cash + prices + buildings − debt)' : 'Final Net Worth';
     const winScreen = document.createElement('div');
     winScreen.className = 'win-screen';
     winScreen.innerHTML = `
       <h1>🎉 GAME OVER! 🎉</h1>
       <div class="winner-token">${winner.getTokenEmoji()}</div>
       <div class="winner-name">${winner.name} WINS!</div>
-      <div class="final-worth">Final Net Worth: $${this.gameState.calculateNetWorth(winner)}</div>
+      <div class="final-worth">${worthLabel}: $${fastMode
+        ? this.gameState.calculateFastNetWorth(winner)
+        : this.gameState.calculateNetWorth(winner)}</div>
+      ${fastMode ? `<div class="win-ranking">${rankingHtml}</div>` : ''}
       <button class="action-btn primary" onclick="location.reload()">Play Again</button>
     `;
     document.body.appendChild(winScreen);

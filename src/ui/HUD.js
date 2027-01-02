@@ -1,6 +1,6 @@
 // Heads-Up Display for game info
 
-import { TOKENS, DICE_FACES, getPlayerColor, TURN_PHASES } from '../utils/Constants.js';
+import { TOKENS, DICE_FACES, getPlayerColor, TURN_PHASES, FAST_MODE } from '../utils/Constants.js';
 import { formatMoney } from '../utils/Helpers.js';
 import eventBus from '../utils/EventBus.js';
 
@@ -19,6 +19,7 @@ export class HUD {
     this.currentPlayer = null;
     this.players = [];
     this.isMultiplayer = false;
+    this.fastMode = false;
     this.connectionStatuses = new Map(); // playerId -> status
     
     this.setupEventListeners();
@@ -33,7 +34,6 @@ export class HUD {
     eventBus.on('player:moneyChanged', (data) => this.onMoneyChanged(data));
     eventBus.on('player:moved', (data) => this.onPlayerMoved(data));
     eventBus.on('property:unowned', (data) => this.onPropertyUnowned(data));
-    eventBus.on('player:passedGo', (data) => this.showMessage(`${data.player.name} passed GO! Collect $200`));
     eventBus.on('player:sentToJail', (data) => this.showMessage(`${data.player.name} was sent to Jail!`));
     eventBus.on('rent:paid', (data) => this.showMessage(`${data.payer.name} paid $${data.amount} rent to ${data.owner.name}`));
     eventBus.on('tax:paid', (data) => this.showMessage(`${data.player.name} paid ${formatMoney(data.amount)} in taxes`));
@@ -46,9 +46,15 @@ export class HUD {
       this.renderAllPlayers();
     });
 
-    // Passing GO always pays $200 - some paths announce it through this
-    // event alone, so refresh the money displays here too
-    eventBus.on('player:passedGo', () => {
+    // Passing GO pays the game's salary - some paths announce it through
+    // this event alone, so refresh the money displays here too
+    eventBus.on('player:passedGo', (data) => {
+      const amount = data?.amount;
+      if (typeof amount === 'number') {
+        this.showMessage(`${data.player.name} passed GO! Collect $${amount}`);
+      } else {
+        this.showMessage(`${data.player.name} passed GO! Collect $${this.fastMode ? FAST_MODE.GO_SALARY : 200}`);
+      }
       this.updateCurrentPlayerDisplay();
       this.renderAllPlayers();
     });
@@ -162,9 +168,18 @@ export class HUD {
 
   updateTurnInfo(turnNumber) {
     const turnNumberEl = this.turnInfo.querySelector('.turn-number');
-    if (turnNumberEl) {
+    if (!turnNumberEl) return;
+    if (this.fastMode) {
+      const round = Math.min(turnNumber, FAST_MODE.ROUNDS);
+      turnNumberEl.textContent = `Round ${round} / ${FAST_MODE.ROUNDS}`;
+    } else {
       turnNumberEl.textContent = `Turn ${turnNumber}`;
     }
+  }
+
+  /** Fast Mode changes the turn panel (Round X / 20) and the GO toast. */
+  setFastMode(on) {
+    this.fastMode = !!on;
   }
 
   updateDiceDisplay(die1, die2) {

@@ -6,7 +6,7 @@ import { PropertyManager } from './Property.js';
 import { CardDeck, CARD_TYPES } from './Cards.js';
 import { Auction } from './Auction.js';
 import { BOARD_SPACES, SPACE_TYPES } from './Board.js';
-import { GAME_PHASES, TURN_PHASES, GO_SALARY, JAIL_POSITION, GO_TO_JAIL_POSITION, INCOME_TAX, LUXURY_TAX, JAIL_BAIL, PLAYER_TYPES } from '../utils/Constants.js';
+import { GAME_PHASES, TURN_PHASES, GO_SALARY, JAIL_POSITION, GO_TO_JAIL_POSITION, INCOME_TAX, LUXURY_TAX, JAIL_BAIL, PLAYER_TYPES, FAST_MODE, STARTING_MONEY } from '../utils/Constants.js';
 import eventBus from '../utils/EventBus.js';
 
 export class GameState {
@@ -35,6 +35,20 @@ export class GameState {
     // messages once without re-showing them on later snapshots.
     this.eventSeq = 0;
     this.recentEvents = [];
+    // Fast Mode match preset (see FAST_MODE in Constants.js). Off by
+    // default; old saves and normal games never set it.
+    this.fastMode = false;
+  }
+
+  // GO salary actually paid this game (Fast Mode pays less)
+  get goSalary() {
+    return this.fastMode ? FAST_MODE.GO_SALARY : GO_SALARY;
+  }
+
+  // Multiplier applied to all rent (streets, railroads, utilities and the
+  // Chance card rent modifiers)
+  get rentMultiplier() {
+    return this.fastMode ? FAST_MODE.RENT_MULTIPLIER : 1;
   }
 
   /**
@@ -50,12 +64,18 @@ export class GameState {
     return record;
   }
 
-  // Initialize game with player configs
-  initGame(playerConfigs) {
+  // Initialize game with player configs.
+  // `options.fastMode` enables the FAST_MODE match preset.
+  initGame(playerConfigs, options = {}) {
+    this.fastMode = !!options.fastMode;
+    const startingMoney = this.fastMode ? FAST_MODE.STARTING_MONEY : STARTING_MONEY;
+
     this.players = playerConfigs.map((config, index) => {
-      return new Player(index, config.name, config.token, config.type, config.networkPlayerId);
+      const player = new Player(index, config.name, config.token, config.type, config.networkPlayerId);
+      player.money = startingMoney;
+      return player;
     });
-    
+
     this.phase = GAME_PHASES.PLAYING;
     this.turnPhase = TURN_PHASES.PRE_ROLL;
     this.currentPlayerIndex = 0;
@@ -67,12 +87,47 @@ export class GameState {
     this.pendingCard = null;
     this.pendingCardRent = null;
     this.pendingTrade = null;
-    
-    eventBus.emit('game:started', { 
+    this.winner = null;
+
+    // Fast Mode: deal a few random unowned properties to every player so the
+    // board is in play from the start
+    if (this.fastMode) {
+      this.dealStartingProperties(FAST_MODE.FREE_PROPERTIES_PER_PLAYER);
+    }
+
+    eventBus.emit('game:started', {
       players: this.players,
-      gameState: this 
+      gameState: this,
+      fastMode: this.fastMode
     });
     eventBus.emit('turn:started', { player: this.getCurrentPlayer(), turnNumber: this.turnNumber });
+  }
+
+  /**
+   * Fast Mode starter: hand every player `count` random unowned properties
+   * for free. Deals without replacement from all purchasable spaces.
+   */
+  dealStartingProperties(count) {
+    const pool = BOARD_SPACES
+      .filter(s => s.type === SPACE_TYPES.PROPERTY ||
+                   s.type === SPACE_TYPES.RAILROAD ||
+                   s.type === SPACE_TYPES.UTILITY)
+      .map(s => s.position);
+
+    // Fisher-Yates shuffle
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+
+    let cursor = 0;
+    for (const player of this.players) {
+      for (let n = 0; n < count && cursor < pool.length; n++, cursor++) {
+        const position = pool[cursor];
+        this.propertyManager.setOwner(position, player.id);
+        player.addProperty(position);
+      }
+    }
   }
 
   // Get current player
@@ -215,12 +270,12 @@ export class GameState {
     const oldPosition = player.position;
     const passedGo = player.moveForward(spaces);
     
-    // Collect $200 for passing GO
+    // Collect the GO salary for passing GO
     if (passedGo) {
-      player.addMoney(GO_SALARY);
+      player.addMoney(this.goSalary);
       this.recordSnapshotEvent('player:passedGo', { player: player.id });
-      eventBus.emit('player:passedGo', { player });
-      eventBus.emit('player:moneyChanged', { player, amount: GO_SALARY, reason: 'Passed GO' });
+      eventBus.emit('player:passedGo', { player, amount: this.goSalary });
+      eventBus.emit('player:moneyChanged', { player, amount: this.goSalary, reason: 'Passed GO' });
     }
 
     this.recordSnapshotEvent('player:moved', {
@@ -319,6 +374,10 @@ export class GameState {
         } else if (this.pendingCardRent === 'utility10x' && space.type === SPACE_TYPES.UTILITY) {
           rent = diceTotal * 10; // 10x the dice, even with a single utility
         }
+
+        // Fast Mode doubles ALL rent (including the card modifiers above);
+        // taxes, card payments and bail are unaffected
+        rent *= this.rentMultiplier;
 
         this.payRent(player, propertyData.owner, rent, space);
       }
@@ -478,14 +537,15 @@ export class GameState {
   handleChance(player) {
     const card = this.cardDeck.drawChance();
     this.pendingCard = card;
-    
+    const displayCard = this.cardForDisplay(card);
+
     this.recordSnapshotEvent('card:drawn', {
       playerId: player.id,
-      card: { ...card },
+      card: { ...displayCard },
       type: 'chance'
     });
-    eventBus.emit('card:drawn', { player, card, type: 'chance' });
-    
+    eventBus.emit('card:drawn', { player, card: displayCard, type: 'chance' });
+
     this.executeCard(player, card, 'chance');
   }
 
@@ -493,15 +553,27 @@ export class GameState {
   handleCommunityChest(player) {
     const card = this.cardDeck.drawCommunityChest();
     this.pendingCard = card;
-    
+    const displayCard = this.cardForDisplay(card);
+
     this.recordSnapshotEvent('card:drawn', {
       playerId: player.id,
-      card: { ...card },
+      card: { ...displayCard },
       type: 'communityChest'
     });
-    eventBus.emit('card:drawn', { player, card, type: 'communityChest' });
-    
+    eventBus.emit('card:drawn', { player, card: displayCard, type: 'communityChest' });
+
     this.executeCard(player, card, 'communityChest');
+  }
+
+  /**
+   * The text shown to players reflects the amounts actually paid: in Fast
+   * Mode the GO salary references on card texts show the lower salary. The
+   * card's EFFECT never changes (amounts/destinations are untouched).
+   */
+  cardForDisplay(card) {
+    if (!this.fastMode || !card?.text) return card;
+    if (!card.text.includes('$200')) return card;
+    return { ...card, text: card.text.replace(/\$200/g, `$${this.goSalary}`) };
   }
 
   // Execute a card's action
@@ -574,14 +646,17 @@ export class GameState {
     
     const oldPosition = player.position;
     const passedGo = this.moveToPosition(player, destination);
+    // "Advance to GO (Collect $200)" - a card that lands the player ON GO
+    // pays the salary even though no space was passed
+    const landedOnGo = destination === 0;
 
-    if (passedGo && destination !== 0) {
-      player.addMoney(GO_SALARY);
+    if ((passedGo && destination !== 0) || landedOnGo) {
+      player.addMoney(this.goSalary);
       this.recordSnapshotEvent('player:passedGo', { player: player.id });
-      eventBus.emit('player:passedGo', { player });
+      eventBus.emit('player:passedGo', { player, amount: this.goSalary });
       // Same pair of events a normal roll emits for passing GO, so the HUD
       // and property panel refresh immediately
-      eventBus.emit('player:moneyChanged', { player, amount: GO_SALARY, reason: 'Passed GO' });
+      eventBus.emit('player:moneyChanged', { player, amount: this.goSalary, reason: 'Passed GO' });
     }
     
     this.recordSnapshotEvent('player:moved', {
@@ -708,14 +783,14 @@ export class GameState {
     }
 
     const previousPlayer = this.getCurrentPlayer();
-    
+
     // Reset doubles count
     this.doublesCount = 0;
-    
+
     // Move to next player
     do {
       this.currentPlayerIndex = (this.currentPlayerIndex + 1) % this.players.length;
-      
+
       // Check if back to first player = new turn number
       if (this.currentPlayerIndex === 0) {
         this.turnNumber++;
@@ -725,10 +800,78 @@ export class GameState {
     this.turnPhase = TURN_PHASES.PRE_ROLL;
 
     eventBus.emit('turn:ended', { player: previousPlayer });
+
+    // Fast Mode: end the match once the round limit is reached (checked
+    // before the next turn starts)
+    if (this.checkRoundLimit()) return;
+
     eventBus.emit('turn:started', { player: this.getCurrentPlayer(), turnNumber: this.turnNumber });
 
     // Check win condition
     this.checkWinCondition();
+  }
+
+  /**
+   * Fast Mode: true when the round limit ended the game this endTurn.
+   * 20 full rounds have been played once the turn number moves past the
+   * limit (turnNumber N = round N in progress).
+   */
+  checkRoundLimit() {
+    if (!this.fastMode || this.phase === GAME_PHASES.GAME_OVER) return false;
+    if (this.turnNumber <= FAST_MODE.ROUNDS) return false;
+    this.endGameByRoundLimit();
+    return true;
+  }
+
+  // End the match by round limit: the highest fast-mode net worth wins
+  endGameByRoundLimit() {
+    const ranking = this.getFinalRanking();
+    this.winner = ranking[0]?.player || null;
+    this.phase = GAME_PHASES.GAME_OVER;
+
+    this.recordSnapshotEvent('game:over', {
+      winner: this.winner?.id ?? null,
+      reason: 'rounds'
+    });
+    eventBus.emit('game:over', { winner: this.winner, reason: 'rounds', ranking });
+  }
+
+  /**
+   * Fast Mode net worth: cash + property prices (half if mortgaged) + money
+   * spent on houses and hotels - outstanding debt.
+   */
+  calculateFastNetWorth(player) {
+    let worth = player.money;
+    const properties = this.propertyManager.getPlayerProperties(player.id);
+
+    properties.forEach(prop => {
+      const space = BOARD_SPACES[prop.position];
+      worth += prop.mortgaged ? Math.floor(space.price / 2) : space.price;
+      // Total money poured into buildings (a hotel = all 5 levels paid).
+      // Railroads/utilities have no houseCost and never any houses.
+      worth += (space.houseCost || 0) * (prop.houses || 0);
+    });
+
+    const debt = this.pendingDebts
+      .filter(d => d.player.id === player.id)
+      .reduce((sum, d) => sum + d.amount, 0);
+
+    return Math.max(0, worth - debt);
+  }
+
+  // Final ranking (highest net worth first) for the game-end screen
+  getFinalRanking() {
+    return this.players
+      .map(player => ({
+        player,
+        name: player.name,
+        token: player.token,
+        isBankrupt: player.isBankrupt,
+        netWorth: this.fastMode
+          ? this.calculateFastNetWorth(player)
+          : this.calculateNetWorth(player)
+      }))
+      .sort((a, b) => b.netWorth - a.netWorth);
   }
 
   // Check if game is over
@@ -1134,6 +1277,8 @@ export class GameState {
       turnNumber: this.turnNumber,
       doublesCount: this.doublesCount,
       lastDiceRoll: this.lastDiceRoll,
+      fastMode: this.fastMode,
+      winner: this.winner?.id ?? null,
       cardDeck: this.cardDeck.toJSON(),
       propertyManager: this.propertyManager.toJSON(),
       pendingDebts: this.pendingDebts.map(serializeDebt),
@@ -1187,6 +1332,11 @@ export class GameState {
     this.turnNumber = data.turnNumber;
     this.doublesCount = data.doublesCount;
     this.lastDiceRoll = data.lastDiceRoll || null;
+    // Old saves predate Fast Mode: the flag defaults to off
+    this.fastMode = !!data.fastMode;
+    this.winner = (data.winner != null)
+      ? (this.players.find(p => p.id === data.winner) || null)
+      : null;
     if (data.cardDeck) this.cardDeck.fromJSON(data.cardDeck);
     this.propertyManager.fromJSON(data.propertyManager);
     // Support both the current queue format and legacy single-debt saves.

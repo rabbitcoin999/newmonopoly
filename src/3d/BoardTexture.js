@@ -346,7 +346,7 @@ function drawBadge(ctx) {
 // Space drawing
 // ---------------------------------------------------------------------------
 
-function drawSpace(ctx, index) {
+function drawSpace(ctx, index, goSalary) {
   const layout = SPACE_LAYOUT[index];
   const space = BOARD_SPACES[index];
   const cx = sx(layout.x);
@@ -365,7 +365,7 @@ function drawSpace(ctx, index) {
   ctx.fillRect(left, top, w, d);
 
   if (layout.isCorner) {
-    drawCorner(ctx, space, w, d);
+    drawCorner(ctx, space, w, d, goSalary);
   } else {
     drawEdgeSpace(ctx, space, w, d);
   }
@@ -517,7 +517,7 @@ function drawEdgeSpace(ctx, space, w, d) {
   }
 }
 
-function drawCorner(ctx, space, w, d) {
+function drawCorner(ctx, space, w, d, goSalary) {
   const left = -w / 2;
   const top = -d / 2;
 
@@ -546,7 +546,7 @@ function drawCorner(ctx, space, w, d) {
     ctx.fillStyle = '#c8102e';
     ctx.fillText('GO', 0, top + 128);
 
-    const caption = ['COLLECT $200', 'SALARY AS YOU', 'PASS GO'];
+    const caption = [`COLLECT $${goSalary}`, 'SALARY AS YOU', 'PASS GO'];
     ctx.fillStyle = INK;
     ctx.font = `bold 19px ${CONDENSED}`;
     caption.forEach((line, i) => {
@@ -744,7 +744,7 @@ function drawCenter(ctx) {
 // Entry point
 // ---------------------------------------------------------------------------
 
-export function createBoardTexture() {
+export function createBoardTexture({ goSalary = 200 } = {}) {
   const { canvas, ctx } = makeCanvas(TEX_SIZE, TEX_SIZE);
   const rand = createSeededRandom(97);
 
@@ -794,7 +794,7 @@ export function createBoardTexture() {
   drawCenter(ctx);
 
   for (let i = 0; i < 40; i++) {
-    drawSpace(ctx, i);
+    drawSpace(ctx, i, goSalary);
   }
 
   // Gentle edge vignette / wear

@@ -10,6 +10,16 @@ export const MAX_HOTELS = 12;
 export const INCOME_TAX = 200;
 export const LUXURY_TAX = 100;
 
+// Fast Mode - optional match preset that ends a game in ~15-20 minutes.
+// Every tunable lives here. When Fast Mode is off none of these apply.
+export const FAST_MODE = {
+  ROUNDS: 20,                    // the match ends after this many full rounds
+  STARTING_MONEY: 1000,          // replaces STARTING_MONEY
+  GO_SALARY: 100,                // replaces GO_SALARY
+  RENT_MULTIPLIER: 2,            // all rent (incl. Chance card modifiers) x this
+  FREE_PROPERTIES_PER_PLAYER: 2  // random unowned properties dealt at start
+};
+
 // Token definitions with emojis and colors
 export const TOKENS = {
   car: { name: 'Car', emoji: '🚗', color: 0xff0000 },

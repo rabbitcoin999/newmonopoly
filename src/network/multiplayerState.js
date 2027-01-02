@@ -2,7 +2,7 @@
 // Kept DOM-free so the headless test suite can exercise them directly.
 
 import { BOARD_SPACES } from '../core/Board.js';
-import { PLAYER_TYPES, TURN_PHASES } from '../utils/Constants.js';
+import { PLAYER_TYPES, TURN_PHASES, GO_SALARY, FAST_MODE } from '../utils/Constants.js';
 
 /** True when a Supabase presence key currently has at least one live meta. */
 export function isPresenceOnline(presenceState, playerId) {
@@ -227,7 +227,8 @@ function buildBoardNotice(gameState, event, data) {
     case 'player:passedGo': {
       const player = byId(data.player);
       if (!player) return null;
-      return `${player.name} passed GO! Collect $200`;
+      const salary = gameState.fastMode ? FAST_MODE.GO_SALARY : GO_SALARY;
+      return `${player.name} passed GO! Collect $${salary}`;
     }
     case 'player:sentToJail': {
       const player = byId(data.player);
