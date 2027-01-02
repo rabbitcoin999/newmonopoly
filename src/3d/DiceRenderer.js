@@ -10,6 +10,7 @@ const BOUNCE_DURATION = 0.16;  // seconds per landing bounce
 const BOUNCE_HEIGHT = 0.16;
 const SETTLE_SPEED = 12;       // quaternion slerp rate while settling
 const MAX_ROLL_TIME = 1.5;     // hard completion guard (seconds)
+const DICE_FOCUS_HOLD = 0.5;   // seconds the chase cam lingers on the result
 
 function randomUnitVector() {
   const v = new THREE.Vector3(
@@ -29,6 +30,8 @@ export class DiceRenderer {
     this.rollTime = 0;
     this.targetValues = [1, 1];
     this.onRollComplete = null;
+    // Seconds the dice stay in focus for the chase cam after settling
+    this.focusHold = 0;
     // Resting height so the die's bottom sits on the printed board surface
     this.restY = BOARD_TOP_Y + 0.15;
 
@@ -175,6 +178,11 @@ export class DiceRenderer {
 
   // Update the toss animation
   update(delta) {
+    // Keep the post-roll dice focus alive for the chase cam
+    if (this.focusHold > 0) {
+      this.focusHold = Math.max(0, this.focusHold - delta);
+    }
+
     if (!this.isRolling) return;
 
     this.rollTime += delta;
@@ -228,6 +236,7 @@ export class DiceRenderer {
 
     if (allSettled || this.rollTime >= MAX_ROLL_TIME) {
       this.isRolling = false;
+      this.focusHold = DICE_FOCUS_HOLD; // let the chase cam show the result
       this.snapToValues(); // exact final pose (also the watchdog path)
 
       if (this.onRollComplete) {
@@ -237,6 +246,21 @@ export class DiceRenderer {
 
       eventBus.emit('dice:animationComplete');
     }
+  }
+
+  /**
+   * Framing point for the chase camera while the dice deserve the spotlight:
+   * the midpoint between both dice while rolling, and for a short hold after
+   * they settle. Null when the camera should follow the tokens instead.
+   * @returns {THREE.Vector3|null}
+   */
+  getDiceFocus() {
+    if (!this.isRolling && this.focusHold <= 0) return null;
+    if (this.dice.length === 0) return null;
+    const center = new THREE.Vector3();
+    this.dice.forEach(die => center.add(die.position));
+    center.divideScalar(this.dice.length);
+    return center;
   }
 
   // Snap dice to show the rolled values (correct face up)

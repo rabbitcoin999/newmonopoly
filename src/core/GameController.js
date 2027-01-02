@@ -59,6 +59,11 @@ export class GameController {
     this.saveModal = new SaveModal();
     
     this.isAnimating = false;
+
+    // Popups held back while the dice/token animation plays (display only -
+    // game state updates immediately)
+    this.pendingPopups = [];
+    this.popupFlushTimer = null;
     
     // Multiplayer properties
     this.isMultiplayer = false;
@@ -130,7 +135,32 @@ export class GameController {
     eventBus.on('ui:sellHouse', (data) => this.handleSellHouse(data.position));
     eventBus.on('ui:mortgage', (data) => this.handleMortgage(data.position));
     eventBus.on('ui:unmortgage', (data) => this.handleUnmortgage(data.position));
-    
+
+    // Popups open only after the dice/token animation is visible (game state
+    // itself is never delayed)
+    eventBus.on('property:unowned', (data) => this.deferredPopup(
+      () => {
+        // Only the human at this browser buys for themselves; a remote
+        // player's decision happens on their own screen
+        if (data.player.isHuman()) {
+          this.propertyPopup.show(data.space.position, data.player);
+        }
+      },
+      () => {
+        // Stale by flush time? An AI (or a bought-out decision) may have
+        // resolved the property while the animation played.
+        const prop = this.gameState?.propertyManager.getProperty(data.space.position);
+        return !prop || prop.owner == null;
+      }
+    ));
+    eventBus.on('card:drawn', (data) => this.deferredPopup(() => {
+      this.cardPopup.showCard(data);
+    }));
+
+    // A finished dice toss also releases held popups (jail rolls move no
+    // token, so there is no move-complete to flush with)
+    eventBus.on('dice:animationComplete', () => this.flushPendingPopups());
+
     // Listen for trade actions
     eventBus.on('ui:startTrade', (data) => this.startTrade(data.fromPlayer, data.toPlayer));
     eventBus.on('ui:tradeSubmit', () => this.submitTrade());
@@ -186,12 +216,23 @@ export class GameController {
     );
 
     // The chase cam follows the current player's token (free cam stays
-    // available via the HUD popover or the C key)
+    // available via the HUD popover or the C key), and cuts to the dice
+    // while they are rolling
     this.sceneManager.setChaseTargetProvider(() => {
       const player = this.gameState?.getCurrentPlayer?.();
       if (!player || player.isBankrupt) return null;
       return this.tokenRenderer?.tokens.get(player.id) || null;
     });
+    this.sceneManager.setDiceFocusProvider(() => {
+      return this.diceRenderer?.getDiceFocus?.() || null;
+    });
+
+    // A fresh world must not flush popups queued for the previous game
+    if (this.popupFlushTimer) {
+      clearTimeout(this.popupFlushTimer);
+      this.popupFlushTimer = null;
+    }
+    this.pendingPopups = [];
     
     // Show game screen
     document.getElementById('game-screen').classList.add('active');
@@ -694,6 +735,55 @@ export class GameController {
     );
   }
 
+  // === Deferred popups ===
+
+  // True while a dice toss or token walk is on screen
+  animationRunning() {
+    return !!this.isAnimating ||
+           !!this.diceRenderer?.isRolling ||
+           (this.tokenRenderer?.hasActiveAnimations?.() ?? false);
+  }
+
+  /**
+   * Hold a popup display until the dice/token animation is visible, so the
+   * popups never cover the roll. Game state is NOT delayed - only what
+   * covers the screen. `isValidFn` runs at flush time so a popup that has
+   * become stale (e.g. an AI bought the property meanwhile) is dropped.
+   */
+  deferredPopup(showFn, isValidFn = null) {
+    if (!this.animationRunning()) {
+      showFn();
+      return;
+    }
+    this.pendingPopups.push({ showFn, isValidFn });
+    // Watchdog: a stalled animation must never eat a popup
+    if (!this.popupFlushTimer) {
+      this.popupFlushTimer = setTimeout(() => {
+        this.popupFlushTimer = null;
+        this.flushPendingPopups(true);
+      }, 8000);
+    }
+  }
+
+  /**
+   * Release held popups. Called when a token walk or dice roll completes;
+   * `force` bypasses the still-animating check (watchdog path).
+   */
+  flushPendingPopups(force = false) {
+    if (!this.pendingPopups.length) return;
+    if (!force && this.animationRunning()) return; // more steps still coming
+
+    if (this.popupFlushTimer) {
+      clearTimeout(this.popupFlushTimer);
+      this.popupFlushTimer = null;
+    }
+    const queue = this.pendingPopups;
+    this.pendingPopups = [];
+    queue.forEach(({ showFn, isValidFn }) => {
+      if (!isValidFn || isValidFn()) showFn();
+    });
+  }
+
   update(delta) {
     // Update animations
     if (this.tokenRenderer) {
@@ -852,6 +942,10 @@ export class GameController {
   onMoveAnimationComplete() {
     this.isAnimating = false;
     clearTimeout(this.animWatchdog);
+
+    // The walk is on screen - any popup held for it can open now (clients
+    // too: their replayed walks emit the same completion event)
+    this.flushPendingPopups();
 
     // A client mirrors the host's token walks purely as visuals: the
     // snapshot already describes the settled turn, so there is no turn
@@ -1627,6 +1721,11 @@ export class GameController {
   // Cleanup
   dispose() {
     this._stopHostWatcher();
+    if (this.popupFlushTimer) {
+      clearTimeout(this.popupFlushTimer);
+      this.popupFlushTimer = null;
+    }
+    this.pendingPopups = [];
     if (this.propertyRenderer) this.propertyRenderer.dispose();
     if (this.tokenRenderer) this.tokenRenderer.dispose();
     if (this.diceRenderer) this.diceRenderer.dispose();

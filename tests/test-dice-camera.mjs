@@ -154,5 +154,87 @@ function makeCameraRig() {
   cam.dispose();
 }
 
+{
+  // Switching back to free restores the exact free-camera pose
+  const { camera, controls, token, cam } = makeCameraRig();
+  const savedPosition = new THREE.Vector3(4.2, 9.1, -3.3);
+  const savedTarget = new THREE.Vector3(1.5, 0.15, 0.4);
+  camera.position.copy(savedPosition);
+  controls.target.copy(savedTarget);
+
+  cam.setMode(CAMERA_MODES.CHASE, { persist: false });
+  for (let i = 0; i < 90; i++) cam.update(1 / 60); // chase pulls the camera away
+  check('chase actually moved the camera away from the saved pose',
+    camera.position.distanceTo(savedPosition) > 0.5);
+
+  cam.setMode(CAMERA_MODES.FREE, { persist: false });
+  check('free mode restores the saved camera position',
+    camera.position.distanceTo(savedPosition) < 1e-6);
+  check('free mode restores the saved orbit target',
+    controls.target.distanceTo(savedTarget) < 1e-6);
+
+  // And a second cycle saves/restores again from the restored pose
+  cam.setMode(CAMERA_MODES.CHASE, { persist: false });
+  for (let i = 0; i < 30; i++) cam.update(1 / 60);
+  cam.setMode(CAMERA_MODES.FREE, { persist: false });
+  check('repeated toggles keep restoring the free pose',
+    camera.position.distanceTo(savedPosition) < 1e-6);
+  cam.dispose();
+}
+
+{
+  // A game that loads straight into chase mode returns to the default
+  // overview when switching to free (nothing was saved)
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = makeFakeStorage({ monopoly_camera_mode: 'chase' });
+  try {
+    const camera = new THREE.PerspectiveCamera(60, 1.6, 0.1, 200);
+    camera.position.set(3, 3, 3);
+    const controls = { target: new THREE.Vector3(1, 1, 1), enabled: true, update() {} };
+    const token = { position: new THREE.Vector3(0, 0.2, 0) };
+    const cam = new ChaseCam(camera, controls);
+    cam.setTargetProvider(() => token);
+
+    check('fresh session honours the persisted chase mode', cam.mode === CAMERA_MODES.CHASE);
+    cam.setMode(CAMERA_MODES.FREE, { persist: false });
+    check('free falls back to the default overview position',
+      camera.position.distanceTo(new THREE.Vector3(0, 11, 7.8)) < 1e-6);
+    check('free falls back to the default overview target',
+      controls.target.distanceTo(new THREE.Vector3(0, 0.15, 0.2)) < 1e-6);
+    cam.dispose();
+  } finally {
+    globalThis.localStorage = previousStorage;
+  }
+}
+
+{
+  // While the dice roll the camera frames them, then resumes the token
+  const { camera, controls, token, cam } = makeCameraRig();
+  const diceCenter = new THREE.Vector3(0, 0.26, 2);
+  let diceActive = false;
+  cam.setMode(CAMERA_MODES.CHASE, { persist: false });
+  cam.setDiceFocusProvider(() => (diceActive ? diceCenter.clone() : null));
+
+  // Let the chase settle on the token first
+  for (let i = 0; i < 90; i++) cam.update(1 / 60);
+  const beforeDice = controls.target.clone();
+
+  diceActive = true;
+  for (let i = 0; i < 90; i++) cam.update(1 / 60);
+  const distanceToDice = camera.position.distanceTo(diceCenter);
+  check('dice focus pulls the camera in close to the dice',
+    distanceToDice > 1.2 && distanceToDice < 2.6);
+  check('dice focus aims the view at the dice',
+    controls.target.distanceTo(diceCenter) < 0.3);
+  check('dice focus moved the view away from the token',
+    controls.target.distanceTo(beforeDice) > 0.5);
+
+  diceActive = false; // roll over + hold elapsed
+  for (let i = 0; i < 90; i++) cam.update(1 / 60);
+  check('camera resumes following the token after the dice',
+    controls.target.distanceTo(token.position) < 0.3);
+  cam.dispose();
+}
+
 console.log(failures === 0 ? '\nALL TESTS PASSED' : `\n${failures} TEST(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);
