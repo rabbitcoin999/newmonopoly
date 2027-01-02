@@ -144,9 +144,14 @@ export class ClientController {
     this._syncPendingPrompts();
 
     // The host shows the win screen from its own game:over event; a client
-    // only learns about the end of the game from the snapshot's phase
+    // only learns about the end of the game from the snapshot's phase.
+    // Fast Mode round-limit games record the winner on the snapshot (the
+    // richest player, not simply the first non-bankrupt seat) - fall back to
+    // the old guess only when no winner was recorded.
     if (this.gameState.phase === GAME_PHASES.GAME_OVER && this.gameController) {
-      const winner = this.gameState.players.find(p => !p.isBankrupt) || this.gameState.players[0];
+      const winner = this.gameState.winner ||
+        this.gameState.players.find(p => !p.isBankrupt) ||
+        this.gameState.players[0];
       if (winner) this.gameController.showWinScreen(winner);
     }
   }

@@ -359,5 +359,106 @@ console.log('--- save/load and old saves ---');
   check('old saves keep classic rules', restored.goSalary === 200 && restored.rentMultiplier === 1);
 }
 
+console.log('--- clients show the recorded round-limit winner ---');
+
+function makeFakeStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    getItem: key => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: key => map.delete(key)
+  };
+}
+
+{
+  const { default: ClientController } = await import('../src/network/ClientController.js');
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = makeFakeStorage({ monopoly_player_id: 'net-guest' });
+  try {
+    // Host plays a fast game to the round limit; the richest player (seat 1)
+    // wins - NOT player 0
+    const hostState = newGame(true);
+    clearDeals(hostState); // remove the random deal so the ranking is deterministic
+    hostState.propertyManager.setOwner(24, hostState.players[1].id);
+    hostState.players[1].addProperty(24); // Illinois $240 -> seat 1 richest
+    hostState.turnNumber = FAST_MODE.ROUNDS;
+    playUntilRoundLimit(hostState);
+    check('host recorded seat 1 as the winner', hostState.winner === hostState.players[1]);
+
+    const shown = [];
+    const gc = {
+      gameState: new GameState(),
+      propertyPanel: null,
+      propertyPopup: { popup: { classList: { contains: () => true } }, hide() {}, setFastMode() {} },
+      jailModal: { show() {}, hide() {} },
+      debtModal: { isActive: false, show() {}, hide() {} },
+      auctionModal: { show() {}, hide() {} },
+      hud: { renderTurnPanel() {}, setFastMode() {} },
+      tokenRenderer: { setTokenPosition() {}, hasActiveAnimations: () => false },
+      syncLoadedVisuals() {},
+      showWinScreen(winner) { shown.push(winner); }
+    };
+    const realtimeSync = { onStateUpdate: null, onGameStarted: null, onReconnect: null, requestState() {} };
+    const cc = new ClientController('room-1', realtimeSync);
+    cc.initialize(gc, [
+      { player_id: 'net-host', player_index: 0 },
+      { player_id: 'net-guest', player_index: 1 }
+    ]);
+
+    cc._loadState(hostState.toJSON());
+    check('client shows the recorded winner (not the first non-bankrupt seat)',
+      shown.length === 1 && shown[0].id === hostState.players[1].id);
+
+    // Fallback: a snapshot without a recorded winner (old client) picks the
+    // first non-bankrupt player
+    const json = hostState.toJSON();
+    delete json.winner;
+    hostState.players[0].goBankrupt(); // seat 1 is now the only non-bankrupt
+    const fallbackSnapshot = { ...json, players: hostState.toJSON().players };
+    cc._loadState(fallbackSnapshot);
+    check('no recorded winner falls back to the first non-bankrupt player',
+      shown.length === 2 && shown[1].id === hostState.players[1].id);
+  } finally {
+    globalThis.localStorage = previousStorage;
+  }
+}
+
+console.log('--- property popup shows the rents actually paid ---');
+
+{
+  const { propertyRentRows, railroadRentRows, utilityRentRows } =
+    await import('../src/ui/PropertyPopup.js');
+  const mediterranean = BOARD_SPACES[1]; // rent [2,10,30,90,160,250]
+
+  const normal = propertyRentRows(mediterranean, 1);
+  check('normal popup shows the classic rents ($2 base)',
+    normal.includes('Rent</span><span>$2') && normal.includes('With Hotel</span><span>$250'));
+
+  const fast = propertyRentRows(mediterranean, FAST_MODE.RENT_MULTIPLIER);
+  check('fast popup doubles street rents ($4 base)',
+    fast.includes('Rent</span><span>$4') &&
+    fast.includes('With Color Set</span><span>$8') &&
+    fast.includes('With 1 House</span><span>$20') &&
+    fast.includes('With Hotel</span><span>$500'));
+  check('mortgage/house-cost rows are not part of the rent rows',
+    !normal.includes('Mortgage') && !normal.includes('House Cost'));
+
+  const rrNormal = railroadRentRows(1);
+  check('railroad popup shows the classic rents',
+    rrNormal.includes('$25') && rrNormal.includes('$50') &&
+    rrNormal.includes('$100') && rrNormal.includes('$200'));
+  const rrFast = railroadRentRows(FAST_MODE.RENT_MULTIPLIER);
+  check('fast popup doubles railroad rents',
+    rrFast.includes('$50') && rrFast.includes('$100') &&
+    rrFast.includes('$200') && rrFast.includes('$400'));
+
+  const utilNormal = utilityRentRows(1);
+  check('utility popup shows 4x / 10x the dice normally',
+    utilNormal.includes('4× dice roll') && utilNormal.includes('10× dice roll'));
+  const utilFast = utilityRentRows(FAST_MODE.RENT_MULTIPLIER);
+  check('fast popup shows 8x / 20x the dice', 
+    utilFast.includes('8× dice roll') && utilFast.includes('20× dice roll'));
+}
+
 console.log(failures === 0 ? '\nALL TESTS PASSED' : `\n${failures} TEST(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

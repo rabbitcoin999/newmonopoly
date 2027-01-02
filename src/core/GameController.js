@@ -306,6 +306,7 @@ export class GameController {
     // Initialize game state
     this.gameState = new GameState();
     this.hud.setFastMode(!!fastMode);
+    this.propertyPopup.setFastMode(!!fastMode);
 
     // Initialize game state with players FIRST, so tokens are created
     this.gameState.initGame(playerConfigs, { fastMode });
@@ -382,6 +383,7 @@ export class GameController {
     if (isHost) {
       // Host initializes the game
       this.hud.setFastMode(fastMode);
+      this.propertyPopup.setFastMode(fastMode);
       this.gameState.initGame(playerConfigs, { fastMode });
       this.gameState.applyLocalSeat(this.localPlayerIndex);
       
@@ -667,9 +669,10 @@ export class GameController {
   // clients whose snapshot carries new movement records: those tokens are
   // animated instead of jumped.
   syncLoadedVisuals(skipPlayerIds = null) {
-    // Round display / GO toast follow the loaded game's mode (clients and
-    // loaded saves restore it from the snapshot)
+    // Round display / GO toast / popup rents follow the loaded game's mode
+    // (clients and loaded saves restore it from the snapshot)
     this.hud.setFastMode(!!this.gameState.fastMode);
+    this.propertyPopup.setFastMode(!!this.gameState.fastMode);
 
     // Place tokens at their saved positions
     this.gameState.players.forEach(player => {
