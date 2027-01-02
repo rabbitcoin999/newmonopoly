@@ -2,6 +2,7 @@
 import { supabase, getPlayerId, getPlayerName, getPreferredToken } from './SupabaseClient.js';
 import { ROOM_CODE_LENGTH } from '../utils/Constants.js';
 import { isPresenceOnline } from './multiplayerState.js';
+import { normalizeTurnTimerSeconds } from '../core/turnTimer.js';
 
 function resolveClient(deps) {
   return deps?.client || supabase;
@@ -150,7 +151,7 @@ function generateRoomCode() {
  * @param {string} options.token - Host player's token choice
  * @returns {Promise<{room: Object, player: Object}>}
  */
-export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName, token, fastMode = false } = {}, deps = {}) {
+export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName, token, fastMode = false, turnTimerSeconds = 0 } = {}, deps = {}) {
   const client = resolveClient(deps);
   const playerId = resolvePlayerId(deps);
   const name = playerName || getPlayerName();
@@ -188,7 +189,10 @@ export async function createRoom({ isPrivate = false, maxPlayers = 4, playerName
       is_private: isPrivate,
       max_players: maxPlayers,
       status: 'waiting',
-      settings: { fastMode: !!fastMode }
+      settings: {
+        fastMode: !!fastMode,
+        turnTimerSeconds: normalizeTurnTimerSeconds(turnTimerSeconds)
+      }
     })
     .select()
     .single();

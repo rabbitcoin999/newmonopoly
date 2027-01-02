@@ -27,6 +27,14 @@ import { CameraSettings } from '../ui/CameraSettings.js';
 import { audioManager } from '../audio/AudioManager.js';
 import { AIPlayer } from '../ai/AIPlayer.js';
 import { TURN_PHASES, PLAYER_TYPES, GAME_PHASES, DISCONNECT_GRACE_PERIOD, GO_SALARY, FAST_MODE } from '../utils/Constants.js';
+import {
+  normalizeTurnTimerSeconds,
+  evaluateTurnTimerTick,
+  resolveTurnTimerAction,
+  countDownTurnTimerSnapshot,
+  closeTimerAnsweredDialogs,
+  shouldArmTurnTimer
+} from './turnTimer.js';
 import eventBus from '../utils/EventBus.js';
 import { delay, formatMoney } from '../utils/Helpers.js';
 import { HostWatcher } from '../network/HostWatcher.js';
@@ -77,6 +85,14 @@ export class GameController {
     this.takenOverSeats = new Set(); // seats an AI took over after a disconnect
     this.pendingEndTurn = false;
     this.winScreenShown = false;
+
+    // Turn timer (online games): the host enforces the countdown, every
+    // screen renders it from the snapshots
+    this.turnTimerDriver = null;      // host: 500ms pause/resume/fire loop
+    this.turnTimerDisplayTimer = null; // everyone: 1s countdown refresh
+    // Clients: last received timer snapshot + when it arrived (monotonic
+    // performance.now()), so the countdown can tick locally between snapshots
+    this.turnTimerReceived = null;
 
     // Client-side watch for the host disappearing (no host migration)
     this.hostWatcher = null;
@@ -198,6 +214,17 @@ export class GameController {
     
     // Listen for scene updates
     eventBus.on('scene:update', (data) => this.update(data.delta));
+
+    // Turn timer (host): a human's debt surfaces mid-turn (e.g. an AI's
+    // Collect-All card) - the debtor is on the clock whoever is on turn,
+    // because their answer blocks the whole game.
+    eventBus.on('player:debt', () => this.armTurnTimerForTurn());
+
+    // Turn timer (host): a fresh buy prompt late in the turn must not run out
+    // of time - top the shared countdown up to the decision minimum.
+    eventBus.on('property:unowned', (data) => {
+      if (!data?.player?.isAI()) this.ensureTurnTimerMinimum();
+    });
     
     // Save / load
     eventBus.on('ui:showLoadModal', () => this.openLoadModal());
@@ -331,6 +358,8 @@ export class GameController {
     const { room, players, isHost, realtimeSync, initialState } = data;
     // The host decides the match preset (stored on the room at creation)
     const fastMode = !!(data.fastMode ?? room.settings?.fastMode);
+    // Optional per-turn countdown, also a host decision made at room creation
+    const turnTimerSeconds = normalizeTurnTimerSeconds(room.settings?.turnTimerSeconds);
 
     this.isMultiplayer = true;
     this.isHost = isHost;
@@ -385,6 +414,7 @@ export class GameController {
       this.hud.setFastMode(fastMode);
       this.propertyPopup.setFastMode(fastMode);
       this.gameState.initGame(playerConfigs, { fastMode });
+      this.gameState.setTurnTimerConfig(turnTimerSeconds);
       this.gameState.applyLocalSeat(this.localPlayerIndex);
       
       // Set up presence manager
@@ -412,9 +442,11 @@ export class GameController {
         turnNumber: this.gameState.turnNumber
       });
       
-      // Start first turn
+      // Start first turn (arms the turn timer for seat 0 when configured)
+      this.setupTurnTimerDriver();
+      this.setupTurnTimerDisplay();
       this.startTurn();
-      
+
     } else {
       // Client receives initial state from host
       if (initialState) {
@@ -449,6 +481,9 @@ export class GameController {
       // Re-sync pending prompts / HUD after the initial snapshot (a rejoin can
       // land mid-turn with a buy/debt/auction/jail decision waiting).
       this.clientController.syncInitialState();
+
+      // Render the host's turn timer (config + countdown arrive in snapshots)
+      this.setupTurnTimerDisplay();
 
       // Ask the host for a fresh snapshot in case an update was broadcast
       // while this client was still building the game screen (e.g. seat
@@ -571,6 +606,10 @@ export class GameController {
       }
     }
 
+    // The seat is AI now: AI players are never timed - drop any countdown
+    // left over from the human's turn
+    this.armTurnTimerForTurn();
+
     this.broadcastStateIfHost();
   }
 
@@ -607,6 +646,9 @@ export class GameController {
         });
       }
     }
+
+    // The seat is human again: it plays against the countdown from now on
+    this.armTurnTimerForTurn();
 
     this.broadcastStateIfHost();
   }
@@ -829,12 +871,16 @@ export class GameController {
 
   startTurn() {
     const player = this.gameState.getCurrentPlayer();
-    
+
     // Check if game is over
     if (this.checkGameOver()) {
       return;
     }
-    
+
+    // Turn timer: fresh countdown for the new turn (host only; AI seats and
+    // games with the timer off get no countdown)
+    this.armTurnTimerForTurn();
+
     // Autosave at the start of a human player's turn
     if (!player.isAI()) {
       this.autoSave();
@@ -853,7 +899,223 @@ export class GameController {
     }
   }
 
+  // === TURN TIMER (online games, host-authoritative) ===
+
+  /**
+   * Host: put a fresh countdown on the clock. The timed player is the
+   * non-AI player on turn - or, during an AI player's turn, a human who owes
+   * a pending debt (their answer blocks the game). AI seats are never timed.
+   */
+  armTurnTimerForTurn() {
+    const gs = this.gameState;
+    if (!this.isMultiplayer || !this.isHost || !gs) return;
+    if (!gs.turnTimerSeconds || gs.phase === GAME_PHASES.GAME_OVER) {
+      gs.stopTurnTimer();
+      return;
+    }
+    if (!shouldArmTurnTimer(gs)) {
+      gs.stopTurnTimer();
+      this.broadcastStateIfHost();
+      return;
+    }
+    gs.startTurnTimer(Date.now());
+    this.broadcastStateIfHost();
+  }
+
+  /** Host: the 500ms loop that pauses/resumes/fires the countdown. */
+  setupTurnTimerDriver() {
+    this.stopTurnTimerDriver();
+    if (!this.isMultiplayer || !this.isHost || !this.gameState?.turnTimerSeconds) return;
+    this.turnTimerDriver = setInterval(() => this.tickTurnTimer(), 500);
+  }
+
+  stopTurnTimerDriver() {
+    if (this.turnTimerDriver) {
+      clearInterval(this.turnTimerDriver);
+      this.turnTimerDriver = null;
+    }
+  }
+
+  tickTurnTimer() {
+    if (!this.isMultiplayer || !this.isHost || !this.gameState) return;
+    const gs = this.gameState;
+    if (!gs.turnTimerSeconds || gs.phase === GAME_PHASES.GAME_OVER) {
+      this.stopTurnTimerDriver();
+      return;
+    }
+    const now = Date.now();
+    const decision = evaluateTurnTimerTick(gs, {
+      now,
+      animating: this.animationRunning(),
+      auctionActive: !!gs.auction?.isActive
+    });
+
+    if (decision === 'pause') {
+      // Dice toss / token walk / auction on screen: freeze the countdown.
+      gs.pauseTurnTimer(now);
+      this.broadcastStateIfHost();
+    } else if (decision === 'resume') {
+      gs.resumeTurnTimer(now);
+      this.broadcastStateIfHost();
+    } else if (decision === 'fire') {
+      gs.stopTurnTimer();
+      this.runTurnTimerDefault();
+    }
+  }
+
+  /**
+   * The countdown ran out: take the safest default for whatever is stalling
+   * the game, close the dialog it just answered (the host's UI is
+   * event-driven - clients rebuild theirs from the snapshot), tell everyone,
+   * and start a fresh countdown for the next decision.
+   */
+  runTurnTimerDefault() {
+    const gs = this.gameState;
+    if (!gs || gs.phase === GAME_PHASES.GAME_OVER) return;
+
+    const current = gs.getCurrentPlayer?.();
+    const debtor = gs.pendingDebt?.player || null;
+    // The timeout belongs to a human: the non-AI player on turn, or a human
+    // debtor whose answer blocks the game during an AI player's turn.
+    const currentIsHuman = !!current && !current.isAI();
+    const debtorIsHuman = !!debtor && !debtor.isAI();
+    if (!currentIsHuman && !debtorIsHuman) return;
+
+    const action = resolveTurnTimerAction(gs);
+    if (action) {
+      this.executeTurnTimerAction(action, currentIsHuman ? current : debtor);
+      closeTimerAnsweredDialogs(this, action, { awaitingDebt: gs.awaitingDebt });
+    }
+    this.broadcastStateIfHost();
+    this.armTurnTimerForTurn();
+  }
+
+  /**
+   * Apply a timer default. Runs on the host only - every change flows to the
+   * clients through the normal snapshot broadcast.
+   * @param {'resolve_debt'|'reject_trade'|'decline_buy'|'pay_jail'|'roll'|'end_turn'} action
+   * @param {Player} player the timed-out (non-AI) player
+   */
+  executeTurnTimerAction(action, player) {
+    const gs = this.gameState;
+    switch (action) {
+      case 'resolve_debt': {
+        // Unpaid debt must never deadlock the game: liquidate what can cover
+        // it, pay, and otherwise hand the estate over (bankruptcy).
+        const debt = gs.pendingDebt;
+        if (!debt) break;
+        const debtor = debt.player;
+        if (gs.canPlayerAfford(debtor, debt.amount)) {
+          gs.liquidateAssets(debtor, debt.amount);
+        }
+        if (debtor.money >= debt.amount) {
+          gs.resolveDebt();
+        } else {
+          gs.resolveDebtBankruptcy();
+        }
+        break;
+      }
+
+      case 'reject_trade':
+        // Take the offer off the table (expired). The proposer may re-propose.
+        this.hostController?._resolvePendingTrade('expired');
+        break;
+
+      case 'decline_buy':
+        // Safest property decision: the auction decides (it has its own
+        // per-bidder auto-pass countdown)
+        this.handleAuction(player.position);
+        break;
+
+      case 'pay_jail':
+        // Forced bail (last jail turn, affordable) - pay it for them
+        this.handleJailDecision({ action: 'pay' });
+        break;
+
+      case 'roll':
+        // An owed extra roll lives in POST_ROLL; move it to PRE_ROLL first
+        if (gs.turnPhase === TURN_PHASES.POST_ROLL) {
+          gs.turnPhase = TURN_PHASES.PRE_ROLL;
+        }
+        if (player.inJail) {
+          this.handleJailDecision({ action: 'roll' });
+        } else {
+          this.handleRollDice();
+        }
+        break;
+
+      case 'end_turn':
+        this.handleEndTurn();
+        break;
+    }
+  }
+
+  /** Everyone: 1s refresh of the visible countdown. */
+  setupTurnTimerDisplay() {
+    this.stopTurnTimerDisplay();
+    this.turnTimerDisplayTimer = setInterval(() => this.syncTurnTimerDisplay(), 1000);
+  }
+
+  stopTurnTimerDisplay() {
+    if (this.turnTimerDisplayTimer) {
+      clearInterval(this.turnTimerDisplayTimer);
+      this.turnTimerDisplayTimer = null;
+    }
+  }
+
+  /**
+   * Host: guarantee the decision minimum (>= 15s) for a prompt that just
+   * appeared, without restarting a countdown that already has plenty left.
+   */
+  ensureTurnTimerMinimum() {
+    const gs = this.gameState;
+    if (!this.isMultiplayer || !this.isHost || !gs) return;
+    gs.ensureTurnTimerMinimum();
+    // The prompts that call this already broadcast a snapshot themselves;
+    // that snapshot now also carries the topped-up countdown.
+  }
+
+  /**
+   * Clients: remember the latest timer snapshot together with the monotonic
+   * time it arrived, so the countdown can tick locally between snapshots and
+   * resyncs on every new one. Never device wall clocks.
+   * @param {{seconds: number, running: boolean, secondsLeft: number|null}} snapshot
+   */
+  noteTurnTimerSnapshot(snapshot) {
+    this.turnTimerReceived = {
+      snapshot: snapshot ? { ...snapshot } : null,
+      receivedAt: performance.now()
+    };
+  }
+
+  /**
+   * Emit the current timer snapshot for the HUD. The host reads its live
+   * clock; clients count the last received snapshot down locally (and
+   * resync whenever the host broadcasts a new one).
+   */
+  syncTurnTimerDisplay() {
+    if (!this.isMultiplayer || !this.gameState) return;
+    let snapshot;
+    if (this.isHost) {
+      snapshot = this.gameState.getTurnTimerSnapshot(Date.now());
+    } else if (this.turnTimerReceived?.snapshot) {
+      snapshot = countDownTurnTimerSnapshot(
+        this.turnTimerReceived.snapshot,
+        this.turnTimerReceived.receivedAt,
+        performance.now()
+      );
+    } else {
+      snapshot = { seconds: 0, running: false, secondsLeft: null };
+    }
+    eventBus.emit('turnTimer:tick', snapshot);
+  }
+
   handleJailTurn(player) {
+    // The jail decision is a fresh prompt on a shared turn countdown: make
+    // sure the player still has the decision minimum left.
+    if (!player.isAI()) {
+      this.ensureTurnTimerMinimum();
+    }
     if (player.isAI()) {
       // Show AI turn state in HUD
       this.hud.showAITurn(player);
@@ -1772,6 +2034,8 @@ export class GameController {
   // Cleanup
   dispose() {
     this._stopHostWatcher();
+    this.stopTurnTimerDriver();
+    this.stopTurnTimerDisplay();
     if (this.popupFlushTimer) {
       clearTimeout(this.popupFlushTimer);
       this.popupFlushTimer = null;

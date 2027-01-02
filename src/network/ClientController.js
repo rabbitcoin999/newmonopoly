@@ -143,6 +143,13 @@ export class ClientController {
     // Re-open any dialog that is waiting for an answer from this player
     this._syncPendingPrompts();
 
+    // Turn timer: resync the local countdown base to this snapshot, then
+    // refresh the display right away. Between snapshots the client counts
+    // down locally (monotonic clock) instead of waiting for the next
+    // broadcast - a frozen countdown would never reach zero on screen.
+    this.gameController.noteTurnTimerSnapshot?.(this.gameState.turnTimerSnapshot);
+    this.gameController.syncTurnTimerDisplay?.();
+
     // The host shows the win screen from its own game:over event; a client
     // only learns about the end of the game from the snapshot's phase.
     // Fast Mode round-limit games record the winner on the snapshot (the

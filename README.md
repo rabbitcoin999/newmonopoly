@@ -22,6 +22,7 @@ A 3D Monopoly game built with Three.js and Vite — realistic wooden-room enviro
 - **Public & Private Rooms**: Browse public rooms or share private room codes with friends
 - **Mixed Play**: Add AI players to fill empty slots in multiplayer games
 - **Disconnect Handling**: If a player disconnects, AI takes over after 30 seconds (they can rejoin)
+- **Turn Timer (optional)**: The host picks Off/30s/60s/90s when creating a room; everyone sees the countdown, animations pause it, and a timeout takes the safest default (roll, decline to buy, forced bail, trade expired, auto-resolved debt)
 - **Host Authority**: The room host's browser runs the authoritative game state
 
 ## Tech Stack

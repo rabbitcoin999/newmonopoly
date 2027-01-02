@@ -2107,6 +2107,28 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   font-weight: 700;
 }
 
+/* Turn timer badge in the waiting room (visible to joining players) */
+.room-turn-timer {
+  margin-top: 6px;
+  color: #7dd3fc;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+/* Turn timer countdown in the HUD (online games with a configured timer) */
+.turn-timer {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #ffd700;
+  margin-bottom: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-timer.low {
+  color: #ef4444;
+  animation: pulse-red 1s infinite;
+}
+
 /* Players Waiting List */
 .players-waiting-list {
   margin: 20px 0;
