@@ -11,6 +11,10 @@ import { TURN_PHASES, JAIL_BAIL, GAME_PHASES } from '../utils/Constants.js';
 // 0 = off, the default).
 export const TURN_TIMER_OPTIONS = [0, 30, 60, 90];
 
+// When a new decision prompt appears (buy, jail, debt) the countdown must
+// leave at least this much time, even late in a shared turn countdown.
+export const TURN_TIMER_MIN_DECISION_SECONDS = 15;
+
 /**
  * Normalize a raw turn-timer selection to one of the supported options.
  * Anything unknown (old rooms, tampered payloads, empty form fields) is Off.
@@ -114,4 +118,89 @@ export function evaluateTurnTimerTick(gs, { now, animating, auctionActive }) {
     return 'fire';
   }
   return 'none';
+}
+
+/**
+ * Count a received snapshot down locally (clients): while the snapshot says
+ * running, the seconds left shrink with the time elapsed since it arrived.
+ * Uses a monotonic clock (performance.now()) - never device wall clocks, so
+ * clock skew between players cannot distort the countdown. Every new
+ * snapshot resyncs the base.
+ *
+ * @param {{seconds: number, running: boolean, secondsLeft: number|null}} snapshot
+ * @param {number} receivedAt monotonic timestamp when the snapshot arrived
+ * @param {number} [now] monotonic timestamp now
+ * @returns {{seconds: number, running: boolean, secondsLeft: number|null}}
+ */
+export function countDownTurnTimerSnapshot(snapshot, receivedAt, now = receivedAt) {
+  const seconds = snapshot?.seconds || 0;
+  const base = snapshot?.secondsLeft;
+  if (!seconds || base == null) {
+    return { seconds, running: false, secondsLeft: null };
+  }
+  if (!snapshot.running) {
+    // Host paused the countdown (animation/auction): frozen display.
+    return { seconds, running: false, secondsLeft: base };
+  }
+  const elapsedSeconds = Math.max(0, now - receivedAt) / 1000;
+  return {
+    seconds,
+    running: true,
+    secondsLeft: Math.max(0, Math.ceil(base - elapsedSeconds))
+  };
+}
+
+/**
+ * Which dialogs did a timer default just answer, and may be closed?
+ * The host's UI is event-driven (unlike clients, which rebuild prompts from
+ * every snapshot), so the modals it opened for the timed-out player must be
+ * closed explicitly.
+ *
+ * @param {{jailModal?: {isActive: boolean, hide?: Function},
+ *          propertyPopup?: {hide?: Function},
+ *          debtModal?: {isActive: boolean, hide?: Function}}|null} ui
+ * @param {string} action resolveTurnTimerAction result
+ * @param {Object} [opts]
+ * @param {boolean} [opts.awaitingDebt] a debt is still open after this action
+ * @returns {string[]} ids of the dialogs that were closed
+ */
+export function closeTimerAnsweredDialogs(ui, action, { awaitingDebt = false } = {}) {
+  const closed = [];
+
+  // A jail default (forced bail, or rolling for doubles) answers the jail
+  // dialog - it has no auto-close of its own.
+  if ((action === 'pay_jail' || action === 'roll') && ui?.jailModal?.isActive) {
+    ui.jailModal.hide?.();
+    closed.push('jail');
+  }
+  // Declining to buy answers the buy prompt (the popup also self-closes on
+  // the property:declined event; hiding it here keeps that guarantee).
+  if (action === 'decline_buy' && ui?.propertyPopup) {
+    ui.propertyPopup.hide?.();
+    closed.push('property');
+  }
+  // An auto-resolved debt closes the debt modal - but only when no further
+  // queued debt took its place.
+  if (action === 'resolve_debt' && !awaitingDebt && ui?.debtModal?.isActive) {
+    ui.debtModal.hide?.();
+    closed.push('debt');
+  }
+  return closed;
+}
+
+/**
+ * Is any human on the clock right now? Normally the non-AI player on turn;
+ * but a human who owes a debt blocks the whole game even during an AI
+ * player's turn, so they are timed too.
+ *
+ * @param {GameState} gs
+ * @returns {boolean}
+ */
+export function shouldArmTurnTimer(gs) {
+  if (!gs || !gs.turnTimerSeconds || gs.phase === GAME_PHASES.GAME_OVER) return false;
+  const player = gs.getCurrentPlayer?.();
+  if (player && !player.isAI() && !player.isBankrupt) return true;
+  const debtor = gs.pendingDebt?.player || null;
+  if (debtor && !debtor.isAI()) return true;
+  return false;
 }

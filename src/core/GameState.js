@@ -7,7 +7,7 @@ import { CardDeck, CARD_TYPES } from './Cards.js';
 import { Auction } from './Auction.js';
 import { BOARD_SPACES, SPACE_TYPES } from './Board.js';
 import { GAME_PHASES, TURN_PHASES, GO_SALARY, JAIL_POSITION, GO_TO_JAIL_POSITION, INCOME_TAX, LUXURY_TAX, JAIL_BAIL, PLAYER_TYPES, FAST_MODE, STARTING_MONEY } from '../utils/Constants.js';
-import { normalizeTurnTimerSeconds } from './turnTimer.js';
+import { normalizeTurnTimerSeconds, TURN_TIMER_MIN_DECISION_SECONDS } from './turnTimer.js';
 import eventBus from '../utils/EventBus.js';
 
 export class GameState {
@@ -1487,6 +1487,22 @@ export class GameState {
   /** True when the countdown is running and has run out. */
   isTurnTimerExpired(now = Date.now()) {
     return this.turnTimerDeadline != null && now >= this.turnTimerDeadline;
+  }
+
+  /**
+   * Guarantee time for a newly appeared decision (buy prompt, jail, debt):
+   * while the countdown is running, top it up to at least `minSeconds` left.
+   * The countdown is shared by the whole turn, so rolling late must not
+   * leave seconds only for the purchase decision that follows.
+   * @param {number} [minSeconds]
+   * @param {number} [now]
+   * @returns {boolean} true when the deadline was extended
+   */
+  ensureTurnTimerMinimum(minSeconds = TURN_TIMER_MIN_DECISION_SECONDS, now = Date.now()) {
+    if (!this.turnTimerSeconds || this.turnTimerDeadline == null) return false;
+    if (this.turnTimerDeadline - now >= minSeconds * 1000) return false;
+    this.turnTimerDeadline = now + minSeconds * 1000;
+    return true;
   }
 
   /**

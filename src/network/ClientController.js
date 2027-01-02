@@ -143,8 +143,11 @@ export class ClientController {
     // Re-open any dialog that is waiting for an answer from this player
     this._syncPendingPrompts();
 
-    // Refresh the turn-timer display right away (the snapshot carries the
-    // host's countdown state; no waiting for the 1s display tick)
+    // Turn timer: resync the local countdown base to this snapshot, then
+    // refresh the display right away. Between snapshots the client counts
+    // down locally (monotonic clock) instead of waiting for the next
+    // broadcast - a frozen countdown would never reach zero on screen.
+    this.gameController.noteTurnTimerSnapshot?.(this.gameState.turnTimerSnapshot);
     this.gameController.syncTurnTimerDisplay?.();
 
     // The host shows the win screen from its own game:over event; a client
