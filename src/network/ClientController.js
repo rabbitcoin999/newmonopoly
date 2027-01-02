@@ -154,6 +154,9 @@ export class ClientController {
     // online game see the same entries
     this.gameController.refreshGameLog?.();
 
+    // Active random round event badge (state-derived from the snapshot)
+    this.gameController.syncRoundEventDisplay?.();
+
     // The host shows the win screen from its own game:over event; a client
     // only learns about the end of the game from the snapshot's phase.
     // Fast Mode round-limit games record the winner on the snapshot (the

@@ -10,6 +10,12 @@ import { GAME_PHASES, TURN_PHASES, GO_SALARY, JAIL_POSITION, GO_TO_JAIL_POSITION
 import { normalizeTurnTimerSeconds, TURN_TIMER_MIN_DECISION_SECONDS } from './turnTimer.js';
 import { GAME_LOG_MAX_ENTRIES } from './gameLog.js';
 import {
+  pickRandomRoundEvent,
+  shouldStartRoundEvent,
+  isRoundEventActive,
+  sanitizeRoundEvent
+} from './roundEvents.js';
+import {
   createPlayerStats,
   recordRentCollected,
   recordRentPaid,
@@ -59,17 +65,25 @@ export class GameState {
     // Per-player statistics (rent in/out, jail, GO, most profitable
     // property) - accumulated here so snapshots/saves carry the numbers
     this.playerStats = {};
+    // Random round events (Fast Mode only, option flag) and the event that
+    // is active for the current round (null when none)
+    this.randomEvents = false;
+    this.activeRoundEvent = null;
   }
 
-  // GO salary actually paid this game (Fast Mode pays less)
+  // GO salary actually paid this game (Fast Mode pays less; the doubled-GO
+  // round event doubles it again for that round)
   get goSalary() {
-    return this.fastMode ? FAST_MODE.GO_SALARY : GO_SALARY;
+    const base = this.fastMode ? FAST_MODE.GO_SALARY : GO_SALARY;
+    return this.isRoundEventActive('go2x') ? base * 2 : base;
   }
 
   // Multiplier applied to all rent (streets, railroads, utilities and the
-  // Chance card rent modifiers)
+  // Chance card rent modifiers). Fast Mode doubles it; the rent round event
+  // raises it to 3x for that round. Normal mode is always 1.
   get rentMultiplier() {
-    return this.fastMode ? FAST_MODE.RENT_MULTIPLIER : 1;
+    if (!this.fastMode) return 1;
+    return this.isRoundEventActive('rent3x') ? 3 : FAST_MODE.RENT_MULTIPLIER;
   }
 
   /**
@@ -116,6 +130,10 @@ export class GameState {
     this.setTurnTimerConfig(0);
     this.stopTurnTimer();
     this.turnTimerSnapshot = { seconds: 0, running: false, secondsLeft: null };
+
+    // Random round events are a Fast Mode-only option, off by default
+    this.randomEvents = !!options.randomEvents && this.fastMode;
+    this.activeRoundEvent = null;
 
     // Fresh zeroed statistics for every player
     this.playerStats = {};
@@ -172,6 +190,59 @@ export class GameState {
   // Get active players (not bankrupt)
   getActivePlayers() {
     return this.players.filter(p => !p.isBankrupt);
+  }
+
+  // === RANDOM ROUND EVENTS (Fast Mode only) ===
+
+  /** Is the given round event active for the current round? */
+  isRoundEventActive(type) {
+    return isRoundEventActive(this, type);
+  }
+
+  /**
+   * The price actually charged for buying the unowned property at
+   * `position` - 50% off while the half-price event runs, list price
+   * otherwise (in every mode).
+   * @param {number} position
+   * @returns {number}
+   */
+  getPurchasePrice(position) {
+    const price = BOARD_SPACES[position]?.price || 0;
+    return this.isRoundEventActive('halfPrice') ? Math.floor(price / 2) : price;
+  }
+
+  /**
+   * Round-event bookkeeping whenever the round number changes (endTurn).
+   * An event whose round is over expires; every ROUND_EVENT_INTERVAL-th
+   * round starts one new random event that lasts that whole round.
+   */
+  updateRoundEventForTurn() {
+    if (this.activeRoundEvent && this.activeRoundEvent.round !== this.turnNumber) {
+      this.activeRoundEvent = null;
+    }
+    // Start at most once per round: a round spans several turns, and only
+    // the first endTurn into a 4th-round begins the event.
+    const alreadyActive = this.activeRoundEvent?.round === this.turnNumber;
+    if (!alreadyActive && shouldStartRoundEvent(this.turnNumber, {
+      fastMode: this.fastMode,
+      randomEvents: this.randomEvents
+    })) {
+      this.startRoundEvent(this.turnNumber);
+    }
+  }
+
+  /**
+   * Start the random event for this round and announce it (the snapshot
+   * record carries it to every client).
+   * @param {number} round
+   * @returns {{type: string, round: number}}
+   */
+  startRoundEvent(round) {
+    const event = pickRandomRoundEvent(round);
+    this.activeRoundEvent = event;
+    this.recordSnapshotEvent('roundEvent:started', { type: event.type, round });
+    eventBus.emit('roundEvent:started', { type: event.type, round });
+    return event;
   }
 
   // Roll dice and move player
@@ -460,12 +531,14 @@ export class GameState {
   buyProperty(position) {
     const player = this.getCurrentPlayer();
     const space = BOARD_SPACES[position];
-    
+    // The price actually charged (50% off during the half-price event)
+    const price = this.getPurchasePrice(position);
+
     if (!space.price) return false;
-    if (!player.canAfford(space.price)) return false;
+    if (!player.canAfford(price)) return false;
     if (this.propertyManager.isOwned(position)) return false;
 
-    player.removeMoney(space.price);
+    player.removeMoney(price);
     player.addProperty(position);
     this.propertyManager.setOwner(position, player.id);
 
@@ -474,10 +547,10 @@ export class GameState {
     this.turnPhase = TURN_PHASES.POST_ROLL;
 
     this.recordSnapshotEvent('property:bought', {
-      player: player.id, position, price: space.price
+      player: player.id, position, price
     });
-    eventBus.emit('property:bought', { player, space });
-    eventBus.emit('player:moneyChanged', { player, amount: -space.price, reason: `Bought ${space.name}` });
+    eventBus.emit('property:bought', { player, space, price });
+    eventBus.emit('player:moneyChanged', { player, amount: -price, reason: `Bought ${space.name}` });
 
     return true;
   }
@@ -570,6 +643,9 @@ export class GameState {
 
   // Handle tax
   handleTax(player, space) {
+    // The no-tax round event waives the charge entirely
+    if (this.isRoundEventActive('noTax')) return;
+
     this.recordSnapshotEvent('tax:paid', {
       player: player.id,
       amount: space.amount,
@@ -848,6 +924,9 @@ export class GameState {
         this.turnNumber++;
       }
     } while (this.getCurrentPlayer().isBankrupt);
+
+    // Round events: expire the previous round's event, maybe start the next
+    this.updateRoundEventForTurn();
 
     this.turnPhase = TURN_PHASES.PRE_ROLL;
 
@@ -1377,7 +1456,10 @@ export class GameState {
       turnTimer: this.getTurnTimerSnapshot(),
       // Per-player statistics (rent in/out, jail, GO, property income) -
       // plain numbers so snapshots and saves carry them everywhere
-      playerStats: this.playerStats
+      playerStats: this.playerStats,
+      // Random round events (Fast Mode only) and the event active this round
+      randomEvents: this.randomEvents,
+      roundEvent: this.activeRoundEvent
     };
   }
 
@@ -1474,6 +1556,10 @@ export class GameState {
     // Per-player statistics: validate/repair (old saves and malformed
     // snapshots simply get zeros - missing players never resurrect)
     this.playerStats = sanitizePlayerStats(data.playerStats);
+    // Random round events: the option and the event active this round are
+    // both validated - unknown types or broken rounds are dropped
+    this.randomEvents = !!data.randomEvents && this.fastMode;
+    this.activeRoundEvent = sanitizeRoundEvent(data.roundEvent);
   }
 
   /**

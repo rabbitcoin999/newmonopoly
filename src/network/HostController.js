@@ -630,6 +630,9 @@ export class HostController {
 
     // The snapshot event log just changed - keep the host's game log in sync
     this.gameController?.refreshGameLog?.();
+    // ...and the active random round event badge (state-derived, so it also
+    // corrects itself after a reconnect)
+    this.gameController?.syncRoundEventDisplay?.();
 
     if (this.saveTimer) return; // a newer snapshot will be saved shortly
     this.saveTimer = setTimeout(() => {

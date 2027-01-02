@@ -2184,6 +2184,22 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   animation: pulse-red 1s infinite;
 }
 
+/* Active random round event badge (Fast Mode only) */
+.round-event {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #ffd700;
+  margin-bottom: 2px;
+}
+
+/* Random round events badge in the waiting room */
+.room-random-events {
+  margin-top: 6px;
+  color: #ffd700;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
 /* Quick reactions picker (online games) - same pattern as the other popovers */
 .reaction-popover {
   position: absolute;

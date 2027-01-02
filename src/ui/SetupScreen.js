@@ -13,6 +13,7 @@ export class SetupScreen {
     this.multiplayerButton = document.getElementById('online-multiplayer-btn');
     this.countButtons = document.querySelectorAll('.count-buttons button');
     this.fastModeCheckbox = document.getElementById('fast-mode-checkbox');
+    this.randomEventsCheckbox = document.getElementById('random-events-checkbox');
 
     this.playerCount = 4;
     this.usedTokens = new Set();
@@ -160,7 +161,8 @@ export class SetupScreen {
     // Emit start event
     eventBus.emit('setup:complete', {
       players: configs,
-      fastMode: !!this.fastModeCheckbox?.checked
+      fastMode: !!this.fastModeCheckbox?.checked,
+      randomEvents: !!this.randomEventsCheckbox?.checked
     });
   }
 

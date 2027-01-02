@@ -35,6 +35,10 @@
             <input type="checkbox" id="fast-mode-checkbox">
             ⚡ Fast Mode ($1000 start · $100 salary · double rent · 20 rounds)
           </label>
+          <label for="random-events-checkbox">
+            <input type="checkbox" id="random-events-checkbox">
+            🎲 Random round events (Fast Mode only, every 4 rounds)
+          </label>
         </div>
 
         <button id="start-game" class="start-btn">🎮 START LOCAL GAME</button>
@@ -98,6 +102,10 @@
             <label>
               <input type="checkbox" id="mp-fast-mode">
               ⚡ Fast Mode ($1000 start · double rent · 20 rounds)
+            </label>
+            <label>
+              <input type="checkbox" id="mp-random-events">
+              🎲 Random round events (Fast Mode only, every 4 rounds)
             </label>
           </div>
 
@@ -175,6 +183,7 @@
           </div>
           <div id="room-status" class="room-status">Waiting for players...</div>
           <div id="room-fast-mode" class="room-fast-mode hidden">⚡ Fast Mode</div>
+          <div id="room-random-events" class="room-random-events hidden">🎲 Random round events</div>
           <div id="room-turn-timer" class="room-turn-timer hidden">⏱ Turn timer</div>
         </div>
         
@@ -218,6 +227,7 @@
         <div id="turn-info" class="hud-panel">
           <div class="turn-number">Turn 1</div>
           <div id="turn-timer" class="turn-timer hidden" aria-live="polite"></div>
+          <div id="round-event" class="round-event hidden" aria-live="polite"></div>
           <div id="dice-display" class="dice-display">
             <span class="die">⚀</span>
             <span class="die">⚀</span>

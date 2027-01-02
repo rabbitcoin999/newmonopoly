@@ -38,6 +38,7 @@ import {
 } from './turnTimer.js';
 import { isValidReaction, canSendReaction } from '../utils/Reactions.js';
 import { buildWinStatsHtml } from './playerStats.js';
+import { roundEventAnnouncement } from './roundEvents.js';
 import eventBus from '../utils/EventBus.js';
 import { delay, formatMoney } from '../utils/Helpers.js';
 import { HostWatcher } from '../network/HostWatcher.js';
@@ -113,7 +114,15 @@ export class GameController {
     this.createUI();
     
     // Listen for setup completion
-    eventBus.on('setup:complete', (data) => this.startGame(data.players, data.fastMode));
+    eventBus.on('setup:complete', (data) =>
+      this.startGame(data.players, data.fastMode, data.randomEvents));
+
+    // Random round events (Fast Mode): announce the event loudly and keep
+    // the HUD badge in sync (display only - state lives in GameState)
+    eventBus.on('roundEvent:started', (data) => {
+      this.hud?.showMessage(roundEventAnnouncement(data?.type), 4000);
+      this.syncRoundEventDisplay();
+    });
     
     // Listen for UI actions
     eventBus.on('ui:buyProperty', (data) => this.handleBuyProperty(data.position));
@@ -164,6 +173,9 @@ export class GameController {
         // Only the human at this browser buys for themselves; a remote
         // player's decision happens on their own screen
         if (data.player.isHuman()) {
+          // The card must show the amounts actually charged (rent event
+          // multiplier and the half-price purchase price)
+          this.propertyPopup.setRentMultiplier(this.gameState.rentMultiplier);
           this.propertyPopup.show(data.space.position, data.player);
         }
       },
@@ -315,6 +327,9 @@ export class GameController {
     this.jailModal = new JailModal();
     this.debtModal = new DebtModal(() => this.gameState);
     this.gameLog = new GameLog(() => this.gameState);
+    // The property popup always advertises the price actually charged
+    // (list price, or 50% off during the half-price round event)
+    this.propertyPopup.setPurchasePriceProvider(() => this.gameState);
     this.soundSettings = new SoundSettings();
     this.graphicsSettings = new GraphicsSettings();
     this.cameraSettings = new CameraSettings();
@@ -335,7 +350,7 @@ export class GameController {
     this.propertyPanel.setGameState(this.gameState);
   }
 
-  startGame(playerConfigs, fastMode = false) {
+  startGame(playerConfigs, fastMode = false, randomEvents = false) {
     this.buildGameWorld({ fastMode });
 
     // Hide setup screen
@@ -347,7 +362,7 @@ export class GameController {
     this.propertyPopup.setFastMode(!!fastMode);
 
     // Initialize game state with players FIRST, so tokens are created
-    this.gameState.initGame(playerConfigs, { fastMode });
+    this.gameState.initGame(playerConfigs, { fastMode, randomEvents });
     
     // Now create tokens, AI controllers, and managers
     this.setupGameEntities();
@@ -371,6 +386,8 @@ export class GameController {
     const fastMode = !!(data.fastMode ?? room.settings?.fastMode);
     // Optional per-turn countdown, also a host decision made at room creation
     const turnTimerSeconds = normalizeTurnTimerSeconds(room.settings?.turnTimerSeconds);
+    // Random round events are a Fast Mode-only room option
+    const randomEvents = fastMode && !!room.settings?.randomEvents;
 
     this.isMultiplayer = true;
     this.isHost = isHost;
@@ -424,7 +441,7 @@ export class GameController {
       // Host initializes the game
       this.hud.setFastMode(fastMode);
       this.propertyPopup.setFastMode(fastMode);
-      this.gameState.initGame(playerConfigs, { fastMode });
+      this.gameState.initGame(playerConfigs, { fastMode, randomEvents });
       this.gameState.setTurnTimerConfig(turnTimerSeconds);
       this.gameState.applyLocalSeat(this.localPlayerIndex);
       
@@ -559,6 +576,17 @@ export class GameController {
    */
   refreshGameLog() {
     this.gameLog?.refresh();
+  }
+
+  /**
+   * Announce the active random round event in the HUD (or hide the badge
+   * when none is running). Derived from state, so it survives reconnection.
+   */
+  syncRoundEventDisplay() {
+    if (!this.gameState) return;
+    const gs = this.gameState;
+    const active = gs.fastMode && gs.randomEvents ? gs.activeRoundEvent : null;
+    eventBus.emit('roundEvent:update', active ? { type: active.type } : null);
   }
 
   /**

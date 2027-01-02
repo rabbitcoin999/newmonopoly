@@ -3,6 +3,7 @@
 import { TOKENS, DICE_FACES, getPlayerColor, TURN_PHASES, FAST_MODE } from '../utils/Constants.js';
 import { formatMoney } from '../utils/Helpers.js';
 import { isValidReaction, canSendReaction, REACTION_COOLDOWN_MS, REACTION_DISPLAY_MS } from '../utils/Reactions.js';
+import { ROUND_EVENT_LABELS } from '../core/roundEvents.js';
 import eventBus from '../utils/EventBus.js';
 
 export class HUD {
@@ -10,6 +11,7 @@ export class HUD {
     this.currentPlayerInfo = document.getElementById('current-player-info');
     this.turnInfo = document.getElementById('turn-info');
     this.turnTimerEl = document.getElementById('turn-timer');
+    this.roundEventEl = document.getElementById('round-event');
     this.allPlayers = document.getElementById('all-players');
     this.diceDisplay = document.getElementById('dice-display');
     this.actionPanel = document.getElementById('action-panel');
@@ -120,6 +122,26 @@ export class HUD {
     // Turn timer countdown (online games with the host's timer enabled).
     // Display only: the host is the one enforcing the timeout.
     eventBus.on('turnTimer:tick', (snapshot) => this.renderTurnTimer(snapshot));
+
+    // Active random round event badge (Fast Mode only) - display only
+    eventBus.on('roundEvent:update', (data) => this.renderRoundEvent(data));
+  }
+
+  /**
+   * Show the active round event in the HUD (e.g. "💰 Rent ×3"), hidden when
+   * no event is running or the option is off.
+   * @param {{type: string}|null} data
+   */
+  renderRoundEvent(data) {
+    if (!this.roundEventEl) return;
+    const label = data?.type ? ROUND_EVENT_LABELS[data.type] : null;
+    if (!label) {
+      this.roundEventEl.classList.add('hidden');
+      this.roundEventEl.textContent = '';
+      return;
+    }
+    this.roundEventEl.textContent = label;
+    this.roundEventEl.classList.remove('hidden');
   }
 
   /**

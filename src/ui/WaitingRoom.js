@@ -44,6 +44,7 @@ export class WaitingRoom {
     this.roomCodeDisplay = document.getElementById('display-room-code');
     this.roomStatus = document.getElementById('room-status');
     this.fastModeDisplay = document.getElementById('room-fast-mode');
+    this.randomEventsDisplay = document.getElementById('room-random-events');
     this.turnTimerDisplay = document.getElementById('room-turn-timer');
     this.playersList = document.getElementById('waiting-players-list');
     this.hostControls = document.getElementById('host-controls');
@@ -157,6 +158,11 @@ export class WaitingRoom {
     // Show the host's match preset so joining players know what they play
     if (this.fastModeDisplay) {
       this.fastModeDisplay.classList.toggle('hidden', !room.settings?.fastMode);
+    }
+    // Random round events are a Fast Mode-only option
+    if (this.randomEventsDisplay) {
+      const on = !!room.settings?.fastMode && !!room.settings?.randomEvents;
+      this.randomEventsDisplay.classList.toggle('hidden', !on);
     }
     // Same for the optional turn timer
     if (this.turnTimerDisplay) {

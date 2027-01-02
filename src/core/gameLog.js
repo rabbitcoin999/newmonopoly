@@ -4,6 +4,7 @@
 // online game see exactly the same entries.
 
 import { BOARD_SPACES } from './Board.js';
+import { roundEventAnnouncement } from './roundEvents.js';
 
 export const GAME_LOG_MAX_ENTRIES = 100;
 
@@ -145,6 +146,13 @@ export function formatGameLogEntry(gs, record) {
       return d.result === 'expired'
         ? { id: record.id, text: `⏰ ${from.name}'s trade to ${to.name} expired` }
         : { id: record.id, text: `🤝 ${to.name} ${outcome} ${from.name}'s trade` };
+    }
+
+    // Random round events (Fast Mode)
+    case 'roundEvent:started': {
+      const text = roundEventAnnouncement(d.type);
+      if (!text) return null;
+      return { id: record.id, text: `🎉 Round ${d.round}: ${text}` };
     }
 
     // Bankruptcies

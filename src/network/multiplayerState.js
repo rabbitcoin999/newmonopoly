@@ -184,6 +184,16 @@ export function resolveSnapshotEvent(gameState, record) {
     });
   }
 
+  // Random round events (Fast Mode): replayed as the original event so the
+  // toast + HUD badge logic runs on clients exactly like on the host
+  if (record.event === 'roundEvent:started') {
+    if (!data.type) return null;
+    return {
+      event: 'roundEvent:started',
+      data: { type: data.type, round: Number(data.round) || 0 }
+    };
+  }
+
   // Trade notices: display-only toasts (the actionable UI is rebuilt from the
   // snapshot's pendingTrade, so these are safe to show to everyone once)
   if (record.event === 'trade:proposed' || record.event === 'trade:resolved') {
