@@ -2055,6 +2055,7 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: wrap; /* keeps the invite button on-screen on narrow phones */
   gap: 10px;
   font-size: 1.1rem;
 }
@@ -2079,6 +2080,17 @@ body:has(.modal:not(.hidden), .popup:not(.hidden)) .message-display {
 
 .copy-btn:hover {
   background: rgba(255, 255, 255, 0.2);
+}
+
+/* Invite link button in the waiting room (share / copy ?room=CODE link) */
+.invite-link-btn {
+  font-size: 0.95rem;
+}
+
+/* Persistent invite-link status under the Join button */
+.invite-notice {
+  margin-top: 8px;
+  text-align: center;
 }
 
 .room-status {

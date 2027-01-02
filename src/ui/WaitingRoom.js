@@ -32,6 +32,7 @@ import {
   selectLobbyGhostsToRemove
 } from '../network/lobbyState.js';
 import { delay } from '../utils/Helpers.js';
+import { copyInviteUrl, shareInvite } from '../network/inviteLink.js';
 import EventBus from '../utils/EventBus.js';
 
 export class WaitingRoom {
@@ -49,7 +50,13 @@ export class WaitingRoom {
     this.startGameButton = document.getElementById('start-multiplayer-game-btn');
     this.leaveButton = document.getElementById('leave-room-btn');
     this.copyCodeButton = document.getElementById('copy-code-btn');
-    
+    this.inviteButton = document.getElementById('invite-link-btn');
+
+    // Invite-link seams (tests stub these instead of the browser APIs)
+    this.shareInviteFn = shareInvite;
+    this.copyInviteFn = copyInviteUrl;
+    this.inviteFeedbackMs = 2000;
+
     // State
     this.room = null;
     this.players = [];
@@ -95,7 +102,10 @@ export class WaitingRoom {
   init() {
     // Copy room code
     this.copyCodeButton.addEventListener('click', () => this.copyRoomCode());
-    
+
+    // Copy / share the invite link (?room=CODE)
+    this.inviteButton?.addEventListener('click', () => this.copyInviteLink());
+
     // Add AI player
     this.addAIButton.addEventListener('click', () => this.handleAddAI());
     
@@ -969,7 +979,7 @@ export class WaitingRoom {
 
   copyRoomCode() {
     if (!this.room) return;
-    
+
     navigator.clipboard.writeText(this.room.code).then(() => {
       this.copyCodeButton.textContent = '✓';
       setTimeout(() => {
@@ -978,6 +988,30 @@ export class WaitingRoom {
     }).catch(err => {
       console.error('Failed to copy:', err);
     });
+  }
+
+  /**
+   * Share the invite link (?room=CODE). Phones open the native share sheet
+   * when one is available; everywhere else the link is copied to the
+   * clipboard (with a legacy fallback), mirroring the copy-code feedback.
+   */
+  async copyInviteLink() {
+    if (!this.room || !this.inviteButton) return;
+
+    const originalLabel = this.inviteButton.textContent;
+
+    // Native share sheet first (phones); a dismissed sheet is not an error.
+    if (await this.shareInviteFn(this.room.code)) return;
+
+    const copied = await this.copyInviteFn(this.room.code);
+    if (copied) {
+      this.inviteButton.textContent = '✓';
+      setTimeout(() => {
+        if (this.inviteButton) this.inviteButton.textContent = originalLabel;
+      }, this.inviteFeedbackMs);
+    } else {
+      console.error('Failed to copy the invite link');
+    }
   }
 
   show() {

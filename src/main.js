@@ -4,6 +4,7 @@ import { GameController } from './core/GameController.js';
 import { initFitToViewport } from './ui/fitToViewport.js';
 import { MultiplayerScreen } from './ui/MultiplayerScreen.js';
 import { WaitingRoom } from './ui/WaitingRoom.js';
+import { cleanInviteUrl, getInviteRoomCode } from './network/inviteLink.js';
 import EventBus from './utils/EventBus.js';
 
 // Wait for DOM to load
@@ -36,6 +37,18 @@ document.addEventListener('DOMContentLoaded', () => {
   window.waitingRoom = waitingRoom;
   
   initFitToViewport();
-  
+
+  // Invite links (?room=CODE): jump straight to the Join Room tab with the
+  // code filled in. The code is removed from the URL immediately so a later
+  // page refresh lands on the normal setup screen (keeping "Rejoin last game").
+  const inviteCode = getInviteRoomCode();
+  if (inviteCode) {
+    cleanInviteUrl();
+    document.getElementById('setup-screen')?.classList.remove('active');
+    multiplayerScreen.openWithInviteCode(inviteCode).catch((error) => {
+      console.warn('Invite link could not be opened:', error);
+    });
+  }
+
   console.log('✅ Game initialized! Configure players and click START GAME.');
 });

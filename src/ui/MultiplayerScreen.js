@@ -1,14 +1,16 @@
 // Multiplayer Screen - Lobby UI for creating/joining rooms
 import { TOKENS } from '../utils/Constants.js';
-import { 
-  createRoom, 
-  joinRoom, 
+import {
+  createRoom,
+  joinRoom,
   getPublicRooms,
-  getPlayerName, 
-  setPlayerName, 
+  getRoomStatusByCode,
+  getPlayerName,
+  setPlayerName,
   getPreferredToken,
   setPreferredToken
 } from '../network/index.js';
+import { describeInviteRoomStatus, normalizeRoomCode } from '../network/inviteLink.js';
 import { getLastRoomCode, setLastRoomCode, clearLastRoomCode } from '../network/LastRoom.js';
 import EventBus from '../utils/EventBus.js';
 
@@ -51,7 +53,10 @@ export class MultiplayerScreen {
 
     // Rejoin last game button (on the setup screen, survives a refresh)
     this.rejoinButton = document.getElementById('rejoin-last-game-btn');
-    
+
+    // Persistent notice under the Join button (invite-link room status)
+    this.joinNotice = null;
+
     this.init();
   }
 
@@ -91,9 +96,11 @@ export class MultiplayerScreen {
     EventBus.on('multiplayer:lastRoomChanged', () => this.refreshRejoinButton());
     this.refreshRejoinButton();
     
-    // Room code input - auto uppercase
+    // Room code input - auto uppercase; drop a stale invite notice when the
+    // user edits the code (it described the previous code)
     this.roomCodeInput.addEventListener('input', (e) => {
       e.target.value = e.target.value.toUpperCase();
+      this.clearJoinNotice();
     });
     
     // Sync name inputs
@@ -198,6 +205,7 @@ export class MultiplayerScreen {
   }
 
   async handleJoinRoom() {
+    this.clearJoinNotice();
     const playerName = this.joinNameInput.value.trim();
     if (!playerName) {
       this.showError(this.joinButton, 'Please enter your name');
@@ -344,6 +352,62 @@ export class MultiplayerScreen {
       isHost: player.is_host,
       isRejoin: !!isRejoin
     });
+  }
+
+  /**
+   * Invite links (?room=CODE): open this screen straight on the Join Room tab
+   * with the code filled in. A read-only status check up front tells the
+   * recipient immediately when the room is missing, full or already started;
+   * the Join button still performs the authoritative checks, so a returning
+   * player can always rejoin from here.
+   * @param {string} code raw room code from the invite URL
+   * @param {Object} [options]
+   * @param {Function} [options.statusChecker] test seam (getRoomStatusByCode)
+   * @returns {Promise<boolean>} true when a valid code was pre-filled
+   */
+  async openWithInviteCode(code, { statusChecker } = {}) {
+    const normalized = normalizeRoomCode(code);
+    if (!normalized) return false;
+
+    this.show();
+    this.switchTab('join');
+    this.roomCodeInput.value = normalized;
+    this.clearJoinNotice();
+
+    const checker = statusChecker || getRoomStatusByCode;
+    try {
+      const state = await checker(normalized);
+      const notice = describeInviteRoomStatus(state);
+      if (notice) this.showJoinNotice(notice.message, notice.kind);
+    } catch {
+      // Offline / transient errors stay silent: the Join button reports them
+      // when the user actually tries to join.
+    }
+    return true;
+  }
+
+  /**
+   * Persistent status message under the Join button (unlike showError it does
+   * not vanish after 5 seconds - an invitee may take a while to read it).
+   */
+  showJoinNotice(message, kind = 'error') {
+    this.clearJoinNotice();
+    const notice = document.createElement('div');
+    notice.className = kind === 'info' ? 'form-success invite-notice' : 'form-error invite-notice';
+    notice.textContent = message;
+    this.joinButton.parentNode.appendChild(notice);
+    this.joinNotice = notice;
+  }
+
+  clearJoinNotice() {
+    if (this.joinNotice) {
+      this.joinNotice.remove();
+      this.joinNotice = null;
+    }
+    // showError() removes .form-error nodes behind our back - sweep the panel
+    // too so a stale notice can never outlive the code it described.
+    const stale = this.joinButton?.parentNode?.querySelector('.invite-notice');
+    if (stale) stale.remove();
   }
 
   /**
