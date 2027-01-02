@@ -33,6 +33,7 @@ import {
 } from '../network/lobbyState.js';
 import { delay } from '../utils/Helpers.js';
 import { copyInviteUrl, shareInvite } from '../network/inviteLink.js';
+import { normalizeTurnTimerSeconds } from '../core/turnTimer.js';
 import EventBus from '../utils/EventBus.js';
 
 export class WaitingRoom {
@@ -43,6 +44,7 @@ export class WaitingRoom {
     this.roomCodeDisplay = document.getElementById('display-room-code');
     this.roomStatus = document.getElementById('room-status');
     this.fastModeDisplay = document.getElementById('room-fast-mode');
+    this.turnTimerDisplay = document.getElementById('room-turn-timer');
     this.playersList = document.getElementById('waiting-players-list');
     this.hostControls = document.getElementById('host-controls');
     this.aiDifficultySelect = document.getElementById('ai-difficulty');
@@ -155,6 +157,12 @@ export class WaitingRoom {
     // Show the host's match preset so joining players know what they play
     if (this.fastModeDisplay) {
       this.fastModeDisplay.classList.toggle('hidden', !room.settings?.fastMode);
+    }
+    // Same for the optional turn timer
+    if (this.turnTimerDisplay) {
+      const seconds = normalizeTurnTimerSeconds(room.settings?.turnTimerSeconds);
+      this.turnTimerDisplay.textContent = `⏱ ${seconds}s turn timer`;
+      this.turnTimerDisplay.classList.toggle('hidden', !seconds);
     }
     this.updatePlayersList();
     this.updateHostControls();

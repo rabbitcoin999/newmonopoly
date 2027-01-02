@@ -8,6 +8,7 @@ export class HUD {
   constructor() {
     this.currentPlayerInfo = document.getElementById('current-player-info');
     this.turnInfo = document.getElementById('turn-info');
+    this.turnTimerEl = document.getElementById('turn-timer');
     this.allPlayers = document.getElementById('all-players');
     this.diceDisplay = document.getElementById('dice-display');
     this.actionPanel = document.getElementById('action-panel');
@@ -105,6 +106,32 @@ export class HUD {
       this.renderAllPlayers();
       this.showMessage(`🤖 AI is taking over for a disconnected player`, 3000);
     });
+
+    // Turn timer countdown (online games with the host's timer enabled).
+    // Display only: the host is the one enforcing the timeout.
+    eventBus.on('turnTimer:tick', (snapshot) => this.renderTurnTimer(snapshot));
+  }
+
+  /**
+   * Render the visible countdown: "⏱ 12s" while running (red under 10s),
+   * frozen while the host paused it (animations/auctions), hidden when the
+   * timer is off or nobody is timed (AI turns).
+   * @param {{seconds: number, running: boolean, secondsLeft: number|null}|null} snapshot
+   */
+  renderTurnTimer(snapshot) {
+    if (!this.turnTimerEl) return;
+    const secondsLeft = snapshot?.secondsLeft;
+    if (!snapshot?.seconds || secondsLeft == null) {
+      this.turnTimerEl.classList.add('hidden');
+      this.turnTimerEl.textContent = '';
+      return;
+    }
+    const left = Math.max(0, Math.ceil(secondsLeft));
+    this.turnTimerEl.textContent = snapshot.running
+      ? `⏱ ${left}s`
+      : `⏱ ${left}s ⏸`;
+    this.turnTimerEl.classList.remove('hidden');
+    this.turnTimerEl.classList.toggle('low', snapshot.running && left <= 10);
   }
 
   onGameStarted(data) {

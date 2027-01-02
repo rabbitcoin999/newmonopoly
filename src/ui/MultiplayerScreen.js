@@ -11,6 +11,7 @@ import {
   setPreferredToken
 } from '../network/index.js';
 import { describeInviteRoomStatus, normalizeRoomCode } from '../network/inviteLink.js';
+import { normalizeTurnTimerSeconds } from '../core/turnTimer.js';
 import { getLastRoomCode, setLastRoomCode, clearLastRoomCode } from '../network/LastRoom.js';
 import EventBus from '../utils/EventBus.js';
 
@@ -35,6 +36,7 @@ export class MultiplayerScreen {
     this.maxPlayersSelect = document.getElementById('mp-max-players');
     this.privateCheckbox = document.getElementById('mp-private-room');
     this.fastModeCheckbox = document.getElementById('mp-fast-mode');
+    this.turnTimerSelect = document.getElementById('mp-turn-timer');
     this.createButton = document.getElementById('create-room-btn');
     
     // Form elements - Join
@@ -167,6 +169,7 @@ export class MultiplayerScreen {
     const maxPlayers = parseInt(this.maxPlayersSelect.value);
     const isPrivate = this.privateCheckbox.checked;
     const fastMode = !!this.fastModeCheckbox?.checked;
+    const turnTimerSeconds = normalizeTurnTimerSeconds(this.turnTimerSelect?.value ?? 0);
 
     // Save preferences
     setPlayerName(playerName);
@@ -182,7 +185,8 @@ export class MultiplayerScreen {
         token,
         maxPlayers,
         isPrivate,
-        fastMode
+        fastMode,
+        turnTimerSeconds
       });
       
       console.log('Room created:', room);

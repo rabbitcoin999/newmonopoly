@@ -7,6 +7,7 @@ import { CardDeck, CARD_TYPES } from './Cards.js';
 import { Auction } from './Auction.js';
 import { BOARD_SPACES, SPACE_TYPES } from './Board.js';
 import { GAME_PHASES, TURN_PHASES, GO_SALARY, JAIL_POSITION, GO_TO_JAIL_POSITION, INCOME_TAX, LUXURY_TAX, JAIL_BAIL, PLAYER_TYPES, FAST_MODE, STARTING_MONEY } from '../utils/Constants.js';
+import { normalizeTurnTimerSeconds } from './turnTimer.js';
 import eventBus from '../utils/EventBus.js';
 
 export class GameState {
@@ -38,6 +39,14 @@ export class GameState {
     // Fast Mode match preset (see FAST_MODE in Constants.js). Off by
     // default; old saves and normal games never set it.
     this.fastMode = false;
+    // Optional turn timer (online games; host-authoritative). Configured
+    // seconds (0 = off) come from the room settings. The deadline lives only
+    // in the host's memory - snapshots carry {seconds, running, secondsLeft}
+    // so clients can render the countdown without trusting device clocks.
+    this.turnTimerSeconds = 0;
+    this.turnTimerDeadline = null;   // host epoch ms while running
+    this.turnTimerRemaining = null;  // ms left while paused
+    this.turnTimerSnapshot = { seconds: 0, running: false, secondsLeft: null };
   }
 
   // GO salary actually paid this game (Fast Mode pays less)
@@ -88,6 +97,12 @@ export class GameState {
     this.pendingCardRent = null;
     this.pendingTrade = null;
     this.winner = null;
+
+    // A fresh match starts with the timer off; the multiplayer host turns it
+    // on from the room settings right after initGame.
+    this.setTurnTimerConfig(0);
+    this.stopTurnTimer();
+    this.turnTimerSnapshot = { seconds: 0, running: false, secondsLeft: null };
 
     // Fast Mode: deal a few random unowned properties to every player so the
     // board is in play from the start
@@ -1319,7 +1334,10 @@ export class GameState {
         data: record.data && typeof record.data === 'object'
           ? { ...record.data }
           : record.data
-      }))
+      })),
+      // Turn timer as a display snapshot (no wall-clock deadline: clients
+      // must never depend on device clocks matching the host's)
+      turnTimer: this.getTurnTimerSnapshot()
     };
   }
 
@@ -1400,6 +1418,19 @@ export class GameState {
       : [];
     const maxEventId = this.recentEvents.reduce((max, record) => Math.max(max, record.id), 0);
     this.eventSeq = Math.max(Number(data.eventSeq) || 0, maxEventId);
+    // Turn timer: restore the config and the display snapshot. The live
+    // deadline stays host-local - a loading screen re-arms it via the host
+    // controller, and old saves (no turnTimer field) are simply Off.
+    this.setTurnTimerConfig(data.turnTimer?.seconds ?? 0);
+    this.turnTimerDeadline = null;
+    this.turnTimerRemaining = null;
+    this.turnTimerSnapshot = {
+      seconds: this.turnTimerSeconds,
+      running: !!data.turnTimer?.running,
+      secondsLeft: Number.isFinite(data.turnTimer?.secondsLeft)
+        ? Math.max(0, Math.ceil(data.turnTimer.secondsLeft))
+        : null
+    };
   }
 
   /**
@@ -1414,6 +1445,69 @@ export class GameState {
       if (!isHumanSeat) return;
       player.type = player.id === localIndex ? PLAYER_TYPES.HUMAN : PLAYER_TYPES.REMOTE;
     });
+  }
+
+  // === TURN TIMER (online games, host-authoritative) ===
+
+  /**
+   * Configure the per-turn countdown. 0 disables it. Invalid values are Off.
+   * @param {number} seconds 0 | 30 | 60 | 90
+   */
+  setTurnTimerConfig(seconds) {
+    this.turnTimerSeconds = normalizeTurnTimerSeconds(seconds);
+  }
+
+  /** Start (or restart) the countdown for the current turn. */
+  startTurnTimer(now = Date.now()) {
+    if (!this.turnTimerSeconds) return;
+    this.turnTimerDeadline = now + this.turnTimerSeconds * 1000;
+    this.turnTimerRemaining = null;
+  }
+
+  /** Freeze the countdown (animations, auctions). Keeps the time left. */
+  pauseTurnTimer(now = Date.now()) {
+    if (this.turnTimerDeadline == null) return;
+    this.turnTimerRemaining = Math.max(0, this.turnTimerDeadline - now);
+    this.turnTimerDeadline = null;
+  }
+
+  /** Put a paused countdown back on the clock. */
+  resumeTurnTimer(now = Date.now()) {
+    if (this.turnTimerRemaining == null) return;
+    this.turnTimerDeadline = now + this.turnTimerRemaining;
+    this.turnTimerRemaining = null;
+  }
+
+  /** Take the countdown off the clock entirely (expired, AI turn, game over). */
+  stopTurnTimer() {
+    this.turnTimerDeadline = null;
+    this.turnTimerRemaining = null;
+  }
+
+  /** True when the countdown is running and has run out. */
+  isTurnTimerExpired(now = Date.now()) {
+    return this.turnTimerDeadline != null && now >= this.turnTimerDeadline;
+  }
+
+  /**
+   * Snapshot of the timer for display and serialization: seconds configured,
+   * whether it is ticking, and whole seconds left (ceil, min 0). Used by the
+   * host (live), by toJSON (snapshots/saves) and by clients after fromJSON.
+   * @param {number} [now]
+   * @returns {{seconds: number, running: boolean, secondsLeft: number|null}}
+   */
+  getTurnTimerSnapshot(now = Date.now()) {
+    if (!this.turnTimerSeconds) {
+      return { seconds: 0, running: false, secondsLeft: null };
+    }
+    if (this.turnTimerDeadline != null) {
+      const msLeft = Math.max(0, this.turnTimerDeadline - now);
+      return { seconds: this.turnTimerSeconds, running: true, secondsLeft: Math.ceil(msLeft / 1000) };
+    }
+    const pausedLeft = this.turnTimerRemaining != null
+      ? Math.ceil(Math.max(0, this.turnTimerRemaining) / 1000)
+      : null;
+    return { seconds: this.turnTimerSeconds, running: false, secondsLeft: pausedLeft };
   }
 }
 

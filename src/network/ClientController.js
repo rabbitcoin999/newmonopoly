@@ -143,6 +143,10 @@ export class ClientController {
     // Re-open any dialog that is waiting for an answer from this player
     this._syncPendingPrompts();
 
+    // Refresh the turn-timer display right away (the snapshot carries the
+    // host's countdown state; no waiting for the 1s display tick)
+    this.gameController.syncTurnTimerDisplay?.();
+
     // The host shows the win screen from its own game:over event; a client
     // only learns about the end of the game from the snapshot's phase.
     // Fast Mode round-limit games record the winner on the snapshot (the
