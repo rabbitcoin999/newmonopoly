@@ -1,9 +1,45 @@
 // Property Card Popup
 
 import { BOARD_SPACES, SPACE_TYPES } from '../core/Board.js';
-import { COLOR_GROUPS } from '../utils/Constants.js';
+import { COLOR_GROUPS, FAST_MODE } from '../utils/Constants.js';
 import { formatMoney } from '../utils/Helpers.js';
 import eventBus from '../utils/EventBus.js';
+
+// Pure rent-row builders (no DOM) so the displayed amounts can be unit
+// tested. `multiplier` is the rent multiplier actually paid (Fast Mode
+// doubles every rent); mortgage/house-cost rows are NOT rent and stay
+// unchanged.
+const RAILROAD_RENTS = [25, 50, 100, 200];
+
+const row = (label, value) =>
+  `<div class="row"><span>${label}</span><span>${value}</span></div>`;
+
+export function propertyRentRows(space, multiplier = 1) {
+  const money = (value) => formatMoney(value * multiplier);
+  return [
+    row('Rent', money(space.rent[0])),
+    row('With Color Set', money(space.rent[0] * 2)),
+    row('With 1 House', money(space.rent[1])),
+    row('With 2 Houses', money(space.rent[2])),
+    row('With 3 Houses', money(space.rent[3])),
+    row('With 4 Houses', money(space.rent[4])),
+    row('With Hotel', money(space.rent[5]))
+  ].join('');
+}
+
+export function railroadRentRows(multiplier = 1) {
+  return RAILROAD_RENTS
+    .map((rent, i) => row(`Rent with ${i + 1} RR`, formatMoney(rent * multiplier)))
+    .join('');
+}
+
+export function utilityRentRows(multiplier = 1) {
+  const times = (n) => `${n * multiplier}× dice roll`;
+  return [
+    row('If 1 Utility owned', times(4)),
+    row('If 2 Utilities owned', times(10))
+  ].join('');
+}
 
 export class PropertyPopup {
   constructor() {
@@ -13,10 +49,16 @@ export class PropertyPopup {
     this.detailsEl = document.getElementById('property-details');
     this.buyBtn = document.getElementById('buy-property-btn');
     this.auctionBtn = document.getElementById('auction-property-btn');
-    
+
     this.currentPosition = null;
-    
+    this.rentMultiplier = 1;
+
     this.setupEventListeners();
+  }
+
+  /** Fast Mode doubles the rents the popup advertises (what is paid). */
+  setFastMode(on) {
+    this.rentMultiplier = on ? FAST_MODE.RENT_MULTIPLIER : 1;
   }
 
   setupEventListeners() {
@@ -82,35 +124,20 @@ export class PropertyPopup {
   }
 
   getPropertyDetails(space) {
-    return `
-      <div class="row"><span>Rent</span><span>${formatMoney(space.rent[0])}</span></div>
-      <div class="row"><span>With Color Set</span><span>${formatMoney(space.rent[0] * 2)}</span></div>
-      <div class="row"><span>With 1 House</span><span>${formatMoney(space.rent[1])}</span></div>
-      <div class="row"><span>With 2 Houses</span><span>${formatMoney(space.rent[2])}</span></div>
-      <div class="row"><span>With 3 Houses</span><span>${formatMoney(space.rent[3])}</span></div>
-      <div class="row"><span>With 4 Houses</span><span>${formatMoney(space.rent[4])}</span></div>
-      <div class="row"><span>With Hotel</span><span>${formatMoney(space.rent[5])}</span></div>
-      <div class="row"><span>Mortgage Value</span><span>${formatMoney(space.mortgage)}</span></div>
-      <div class="row"><span>House Cost</span><span>${formatMoney(space.houseCost)}</span></div>
-    `;
+    // Mortgage/house-cost rows are not rent - they never change with the mode
+    return propertyRentRows(space, this.rentMultiplier) +
+      row('Mortgage Value', formatMoney(space.mortgage)) +
+      row('House Cost', formatMoney(space.houseCost));
   }
 
   getRailroadDetails(space) {
-    return `
-      <div class="row"><span>Rent with 1 RR</span><span>$25</span></div>
-      <div class="row"><span>Rent with 2 RRs</span><span>$50</span></div>
-      <div class="row"><span>Rent with 3 RRs</span><span>$100</span></div>
-      <div class="row"><span>Rent with 4 RRs</span><span>$200</span></div>
-      <div class="row"><span>Mortgage Value</span><span>${formatMoney(space.mortgage)}</span></div>
-    `;
+    return railroadRentRows(this.rentMultiplier) +
+      row('Mortgage Value', formatMoney(space.mortgage));
   }
 
   getUtilityDetails(space) {
-    return `
-      <div class="row"><span>If 1 Utility owned</span><span>4× dice roll</span></div>
-      <div class="row"><span>If 2 Utilities owned</span><span>10× dice roll</span></div>
-      <div class="row"><span>Mortgage Value</span><span>${formatMoney(space.mortgage)}</span></div>
-    `;
+    return utilityRentRows(this.rentMultiplier) +
+      row('Mortgage Value', formatMoney(space.mortgage));
   }
 
   onBuy() {
